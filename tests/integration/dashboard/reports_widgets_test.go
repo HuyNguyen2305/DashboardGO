@@ -27,8 +27,12 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	reports := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := `{"count":0,"amount":"0.00","total":"0.00"}`
 		switch {
+		case r.URL.Path == "/api/v1/reports/payments-collected" && r.URL.Query().Get("method") == "":
+			body = `{"count":5,"amount":"300.00"}`
 		case r.URL.Query().Get("method") == "card":
 			body = `{"count":3,"amount":"300.00"}`
+		case r.URL.Path == "/api/v1/reports/total-sales":
+			body = `{"count":1,"amount":"500.00"}`
 		case r.URL.Path == "/api/v1/reports/invoices" && r.URL.Query().Get("status") == "paid":
 			body = `{"count":2,"total":"80.00"}`
 		case r.URL.Path == "/api/v1/reports/estimates" && r.URL.Query().Get("status") == "accepted":
@@ -51,6 +55,11 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 
 	var got dto.BreakdownResponse
 	testEnv{srv: srv, pool: env.pool}.getJSON(t, "/api/v1/dashboard/payments", &got)
+
+	var stats dto.StatsResponse
+	testEnv{srv: srv, pool: env.pool}.getJSON(t, "/api/v1/dashboard/stats", &stats)
+	assert.Equal(t, "500.00", stats.Revenue)
+	assert.Equal(t, "300.00", stats.Collected)
 
 	assert.Equal(t, "300.00", got.TotalAmount)
 	assert.EqualValues(t, 3, got.TotalCount)

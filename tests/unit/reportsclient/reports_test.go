@@ -10,10 +10,12 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"dashboardgo/internal/model"
 	"dashboardgo/internal/reportsclient"
+	"dashboardgo/tests/mocks"
 )
 
 var october = model.PeriodQuery{
@@ -146,4 +148,59 @@ func TestDocumentStatusBreakdownRejectsUnknownTypeAndSkipsEmptyPeriod(t *testing
 	rows, err := documentsByStatus("http://127.0.0.1:1", model.DocumentsQuery{DocType: "invoice", Start: october.Start, End: october.Start})
 	require.NoError(t, err)
 	assert.Empty(t, rows)
+}
+
+func TestStatsOverridesRevenueAndCollected(t *testing.T) {
+	dbRow := model.DashboardStats{
+		Revenue: decimal.RequireFromString("1.00"), Collected: decimal.RequireFromString("2.00"),
+		JobsCompleted: 7, NewJobsBookedOnline: decimal.RequireFromString("3.00"), TotalNewJobs: decimal.RequireFromString("4.00"),
+	}
+	cases := []struct {
+		name    string
+		q       model.StatsQuery
+		status  int
+		want    model.DashboardStats
+		wantErr bool
+		calls   int
+	}{
+		{"both replaced, the rest kept", model.StatsQuery{Start: october.Start, End: october.End}, http.StatusOK,
+			model.DashboardStats{
+				Revenue: decimal.RequireFromString("100.50"), Collected: decimal.RequireFromString("40.25"),
+				JobsCompleted: 7, NewJobsBookedOnline: decimal.RequireFromString("3.00"), TotalNewJobs: decimal.RequireFromString("4.00"),
+			}, false, 2},
+		{"reports error", model.StatsQuery{Start: october.Start, End: october.End}, http.StatusInternalServerError,
+			model.DashboardStats{}, true, 2},
+		{"empty period keeps the database row", model.StatsQuery{Start: october.Start, End: october.Start}, http.StatusOK,
+			dbRow, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths = append(paths, r.URL.Path)
+				mu.Unlock()
+				w.WriteHeader(tc.status)
+				if r.URL.Path == "/api/v1/reports/total-sales" {
+					_, _ = w.Write([]byte(`{"summary":{"count":3,"amount":"100.50"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"summary":{"count":2,"amount":"40.25"}}`))
+			}))
+			defer srv.Close()
+
+			repo := mocks.NewMockDashboardRepository(t)
+			repo.EXPECT().Stats(mock.Anything, tc.q).Return(dbRow, nil).Once()
+			got, err := reportsclient.WithReports(repo, srv.URL).Stats(context.Background(), tc.q)
+
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+			}
+			assert.Len(t, paths, tc.calls)
+		})
+	}
 }
