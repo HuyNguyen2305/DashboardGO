@@ -25,6 +25,15 @@ import (
 func TestWidgetsFromReportsAPI(t *testing.T) {
 	env := newEnv(t)
 	reports := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		months := `["1.00","2.00","3.00","4.00","5.00","6.00","7.00","8.00","9.00","10.00","11.00","12.00"]`
+		switch r.URL.Path {
+		case "/api/v1/reports/invoiced-by-month":
+			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00"}`))
+			return
+		case "/api/v1/reports/sales-breakdown":
+			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":0,"months":` + months + `,"total":"78.00"}}`))
+			return
+		}
 		body := `{"count":0,"amount":"0.00","total":"0.00"}`
 		switch {
 		case r.URL.Path == "/api/v1/reports/payments-collected" && r.URL.Query().Get("method") == "":
@@ -61,13 +70,22 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	assert.Equal(t, "500.00", stats.Revenue)
 	assert.Equal(t, "300.00", stats.Collected)
 
+	var revenue dto.YearSeriesResponse
+	var forecast dto.SalesForecastResponse
+	srvEnv := testEnv{srv: srv, pool: env.pool}
+	srvEnv.getJSON(t, "/api/v1/dashboard/revenue-per-month", &revenue)
+	srvEnv.getJSON(t, "/api/v1/dashboard/sales-forecast", &forecast)
+	assert.Equal(t, "9.00", revenue.Months[8].Amount, "September is a whole month")
+	assert.Equal(t, "500.00", revenue.Months[9].Amount, "October is cut at now, from total-sales")
+	assert.Equal(t, "0.00", revenue.Months[10].Amount, "months after now stay empty")
+	assert.Equal(t, "12.00", forecast.Months[11].Amount)
+
 	assert.Equal(t, "300.00", got.TotalAmount)
 	assert.EqualValues(t, 3, got.TotalCount)
 	assert.Equal(t, "card", got.Rows[0].Key)
 	assert.Equal(t, 100.0, got.Rows[0].Percent)
 
 	var invoices, estimates dto.BreakdownResponse
-	srvEnv := testEnv{srv: srv, pool: env.pool}
 	srvEnv.getJSON(t, "/api/v1/dashboard/invoices", &invoices)
 	srvEnv.getJSON(t, "/api/v1/dashboard/estimates", &estimates)
 

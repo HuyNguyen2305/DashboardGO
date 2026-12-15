@@ -204,3 +204,103 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 		})
 	}
 }
+
+func TestStatsPeriodCutAtNowKeepsToday(t *testing.T) {
+	cases := []struct {
+		name   string
+		end    time.Time
+		wantTo string
+	}{
+		{"mid-day end keeps today", time.Date(2026, time.October, 12, 10, 0, 0, 0, time.UTC), "2026-10-12"},
+		{"first morning of a month", time.Date(2026, time.November, 1, 3, 0, 0, 0, time.UTC), "2026-11-01"},
+		{"midnight end leaves that day out", october.End, "2026-10-31"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var to string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				to = r.URL.Query().Get("to")
+				_, _ = w.Write([]byte(`{"summary":{"count":1,"amount":"1.00"}}`))
+			}))
+			defer srv.Close()
+
+			q := model.StatsQuery{Start: october.Start, End: tc.end}
+			repo := mocks.NewMockDashboardRepository(t)
+			repo.EXPECT().Stats(mock.Anything, q).Return(model.DashboardStats{}, nil).Once()
+			_, err := reportsclient.WithReports(repo, srv.URL).Stats(context.Background(), q)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTo, to)
+		})
+	}
+}
+
+func monthly(t *testing.T, srv *httptest.Server, q model.MonthlyQuery) ([]model.MonthlyAmount, []model.MonthlyAmount, error) {
+	t.Helper()
+	repo := reportsclient.WithReports(nil, srv.URL)
+	rev, err := repo.MonthlyRevenue(context.Background(), q)
+	if err != nil {
+		return nil, nil, err
+	}
+	fc, err := repo.MonthlyForecast(context.Background(), q)
+	return rev, fc, err
+}
+
+func TestMonthlySeries(t *testing.T) {
+	months := `["1.00","2.00","3.00","4.00","5.00","6.00","7.00","8.00","9.00","10.00","11.00","12.00"]`
+	var totalSalesTo string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/reports/invoiced-by-month":
+			assert.Equal(t, "2026", r.URL.Query().Get("year"))
+			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00"}`))
+		case "/api/v1/reports/total-sales":
+			assert.Equal(t, "2026-10-01", r.URL.Query().Get("from"))
+			totalSalesTo = r.URL.Query().Get("to")
+			_, _ = w.Write([]byte(`{"summary":{"count":1,"amount":"4.50"}}`))
+		case "/api/v1/reports/sales-breakdown":
+			q := r.URL.Query()
+			assert.Equal(t, "forecast", q.Get("type"))
+			assert.Equal(t, "client", q.Get("by"))
+			assert.Equal(t, "2026", q.Get("year"))
+			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":0,"months":` + months + `,"total":"78.00"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	jan1 := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	t.Run("a whole year", func(t *testing.T) {
+		rev, fc, err := monthly(t, srv, model.MonthlyQuery{Start: jan1, End: jan1.AddDate(1, 0, 0)})
+		require.NoError(t, err)
+		require.Len(t, rev, 12)
+		require.Len(t, fc, 12)
+		assert.Equal(t, jan1, rev[0].Month)
+		assert.True(t, decimal.RequireFromString("12.00").Equal(rev[11].Amount))
+		assert.True(t, decimal.RequireFromString("12.00").Equal(fc[11].Amount))
+	})
+
+	t.Run("a year cut at now: whole months, then the cut month from total-sales", func(t *testing.T) {
+		now := time.Date(2026, time.October, 12, 10, 0, 0, 0, time.UTC)
+		rev, _, err := monthly(t, srv, model.MonthlyQuery{Start: jan1, End: now})
+		require.NoError(t, err)
+		require.Len(t, rev, 10, "January to October; later months are left out")
+		assert.True(t, decimal.RequireFromString("9.00").Equal(rev[8].Amount), "September is whole")
+		assert.True(t, decimal.RequireFromString("4.50").Equal(rev[9].Amount), "October is cut at now")
+		assert.Equal(t, "2026-10-12", totalSalesTo)
+	})
+
+	t.Run("an empty period makes no call", func(t *testing.T) {
+		rev, fc, err := monthly(t, srv, model.MonthlyQuery{Start: jan1, End: jan1})
+		require.NoError(t, err)
+		assert.Empty(t, rev)
+		assert.Empty(t, fc)
+	})
+
+	t.Run("a failing report is an error", func(t *testing.T) {
+		bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+		defer bad.Close()
+		_, _, err := monthly(t, bad, model.MonthlyQuery{Start: jan1, End: jan1.AddDate(1, 0, 0)})
+		require.Error(t, err)
+	})
+}

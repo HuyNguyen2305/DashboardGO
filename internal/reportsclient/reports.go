@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -44,8 +45,8 @@ type reportsRepo struct {
 	hc   *http.Client
 }
 
-// WithReports returns repo with the Payments, Invoices and Estimates widget queries, and the Stats row's Revenue
-// and Collected, answered by ReportsGO at baseURL.
+// WithReports returns repo with the Payments, Invoices, Estimates, Revenue per Month and Sales Forecast widget
+// queries, and the Stats row's Revenue and Collected, answered by ReportsGO at baseURL.
 // ReportsGO reports on its own data, not repo's database, and everything else (the rest of the Stats row, Invoices
 // Aging) still reads repo, so those totals will not match these.
 func WithReports(repo service.DashboardRepository, baseURL string) service.DashboardRepository {
@@ -70,9 +71,10 @@ func (r reportsRepo) DocumentStatusBreakdown(ctx context.Context, q model.Docume
 	return r.rows(ctx, s.path, "status", s.pairs, q.Start, q.End)
 }
 
-// dateRange turns the period [start, end) into ReportsGO's inclusive from and to dates.
+// dateRange turns the period [start, end) into ReportsGO's inclusive from and to dates. An end at midnight
+// leaves that day out; an end cut at "now" keeps today, because a day is the finest cut ReportsGO has.
 func dateRange(start, end time.Time) (from, to string) {
-	return start.Format(time.DateOnly), end.AddDate(0, 0, -1).Format(time.DateOnly)
+	return start.Format(time.DateOnly), end.Add(-time.Nanosecond).Format(time.DateOnly)
 }
 
 // Stats keeps the database's row and replaces Revenue (total-sales) and Collected (payments-collected).
@@ -130,20 +132,28 @@ func (r reportsRepo) rows(ctx context.Context, path, param string, pairs []statu
 	return rows, nil
 }
 
-// summary reads the first page's totals. Payments name the sum "amount", invoices and estimates "total".
-func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (int64, decimal.Decimal, error) {
+// getJSON GETs path with v and decodes the JSON body into out.
+func (r reportsRepo) getJSON(ctx context.Context, path string, v url.Values, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/api/v1/reports/"+path+"?"+v.Encode(), nil)
 	if err != nil {
-		return 0, decimal.Zero, err
+		return err
 	}
 	resp, err := r.hc.Do(req)
 	if err != nil {
-		return 0, decimal.Zero, err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return 0, decimal.Zero, fmt.Errorf("status %d", resp.StatusCode)
+		return fmt.Errorf("status %d", resp.StatusCode)
 	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		return fmt.Errorf("decode: %w", err)
+	}
+	return nil
+}
+
+// summary reads the first page's totals. Payments name the sum "amount", invoices and estimates "total".
+func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (int64, decimal.Decimal, error) {
 	var body struct {
 		Summary *struct {
 			Count  int64            `json:"count"`
@@ -151,8 +161,8 @@ func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (in
 			Total  *decimal.Decimal `json:"total"`
 		} `json:"summary"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
-		return 0, decimal.Zero, fmt.Errorf("decode: %w", err)
+	if err := r.getJSON(ctx, path, v, &body); err != nil {
+		return 0, decimal.Zero, err
 	}
 	s := body.Summary
 	switch {
@@ -164,4 +174,78 @@ func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (in
 		return s.Count, *s.Total, nil
 	}
 	return 0, decimal.Zero, fmt.Errorf("summary has no amount or total")
+}
+
+// monthStarts lists the first day of each month of start's year, in start's location.
+func monthStarts(start time.Time) [12]time.Time {
+	var out [12]time.Time
+	for i := range out {
+		out[i] = time.Date(start.Year(), time.Month(i+1), 1, 0, 0, 0, 0, start.Location())
+	}
+	return out
+}
+
+// MonthlyRevenue reads the year's invoiced totals; the month that q.End cuts short comes from total-sales, so
+// invoices dated after End stay out as they do in the Stats row.
+// shortcut: one calendar year per call (the widget's range), and the cut is by invoice date, not by the instant.
+func (r reportsRepo) MonthlyRevenue(ctx context.Context, q model.MonthlyQuery) ([]model.MonthlyAmount, error) {
+	if !q.End.After(q.Start) {
+		return nil, nil
+	}
+	var body struct {
+		Months []decimal.Decimal `json:"months"`
+	}
+	if err := r.getJSON(ctx, "invoiced-by-month", url.Values{"year": {strconv.Itoa(q.Start.Year())}}, &body); err != nil {
+		return nil, fmt.Errorf("reports invoiced-by-month: %w", err)
+	}
+	if len(body.Months) != 12 {
+		return nil, fmt.Errorf("reports invoiced-by-month: got %d months", len(body.Months))
+	}
+
+	var out []model.MonthlyAmount
+	for i, start := range monthStarts(q.Start) {
+		next := start.AddDate(0, 1, 0)
+		switch {
+		case start.Before(q.Start) || !start.Before(q.End):
+			continue
+		case !next.After(q.End):
+			out = append(out, model.MonthlyAmount{Month: start, Amount: body.Months[i]})
+		default: // End falls inside this month
+			from, to := dateRange(start, q.End)
+			_, amount, err := r.summary(ctx, "total-sales", url.Values{"from": {from}, "to": {to}, "limit": {"1"}})
+			if err != nil {
+				return nil, fmt.Errorf("reports total-sales: %w", err)
+			}
+			out = append(out, model.MonthlyAmount{Month: start, Amount: amount})
+		}
+	}
+	return out, nil
+}
+
+// MonthlyForecast reads the year's forecast totals from sales-breakdown, whose first-page summary holds one
+// amount per month. ReportsGO also counts sent or paid invoices that have no job; the database query does not.
+func (r reportsRepo) MonthlyForecast(ctx context.Context, q model.MonthlyQuery) ([]model.MonthlyAmount, error) {
+	if !q.End.After(q.Start) {
+		return nil, nil
+	}
+	v := url.Values{"type": {"forecast"}, "by": {"client"}, "year": {strconv.Itoa(q.Start.Year())}, "limit": {"1"}}
+	var body struct {
+		Summary *struct {
+			Months []decimal.Decimal `json:"months"`
+		} `json:"summary"`
+	}
+	if err := r.getJSON(ctx, "sales-breakdown", v, &body); err != nil {
+		return nil, fmt.Errorf("reports sales-breakdown: %w", err)
+	}
+	if body.Summary == nil || len(body.Summary.Months) != 12 {
+		return nil, fmt.Errorf("reports sales-breakdown: no monthly summary")
+	}
+
+	var out []model.MonthlyAmount
+	for i, start := range monthStarts(q.Start) {
+		if !start.Before(q.Start) && start.Before(q.End) {
+			out = append(out, model.MonthlyAmount{Month: start, Amount: body.Summary.Months[i]})
+		}
+	}
+	return out, nil
 }
