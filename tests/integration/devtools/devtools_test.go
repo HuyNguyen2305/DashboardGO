@@ -212,7 +212,7 @@ func TestDemoSeedServesConsistentDashboard(t *testing.T) {
 		})
 	}
 
-	t.Run("yearly charts cover whole months, the stats row stops at now", func(t *testing.T) {
+	t.Run("revenue stops at now, the forecast covers whole months", func(t *testing.T) {
 		// sumSQL totals a widget's rule for October from the first of the month up to end.
 		october := time.Date(2026, time.October, 1, 0, 0, 0, 0, loc)
 		sumSQL := func(sql string, end time.Time) string {
@@ -240,7 +240,7 @@ func TestDemoSeedServesConsistentDashboard(t *testing.T) {
 		var forecast dto.SalesForecastResponse
 		get("revenue-per-month", &revenue)
 		get("sales-forecast", &forecast)
-		assert.Equal(t, sumSQL(revenueSQL, november), revenue.Months[9].Amount, "October revenue, whole month")
+		assert.Equal(t, sumSQL(revenueSQL, now), revenue.Months[9].Amount, "October revenue, up to now like the Stats row")
 		assert.Equal(t, sumSQL(forecastSQL, november), forecast.Months[9].Amount, "October forecast: booked jobs, whole month")
 
 		recurringTotal, err := decimal.NewFromString(forecast.RecurringTotal)
