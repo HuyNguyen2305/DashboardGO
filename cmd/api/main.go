@@ -20,6 +20,7 @@ import (
 	"dashboardgo/internal/database"
 	"dashboardgo/internal/daterange"
 	"dashboardgo/internal/handler"
+	"dashboardgo/internal/reportsclient"
 	"dashboardgo/internal/repository"
 	"dashboardgo/internal/service"
 )
@@ -63,7 +64,11 @@ func run() error {
 
 	dates := daterange.NewResolver(cfg.BusinessTZ, time.Now)
 	recurringSvc := service.NewRecurringService(repository.NewRecurringRepository(pool, cfg.DBQueryTimeout, cfg.BusinessTZ), dates)
-	dashboardSvc := service.NewDashboardService(repository.NewDashboardRepository(pool, cfg.DBQueryTimeout)).WithRecurring(recurringSvc)
+	var dashboardRepo service.DashboardRepository = repository.NewDashboardRepository(pool, cfg.DBQueryTimeout)
+	if cfg.ReportsAPIURL != "" {
+		dashboardRepo = reportsclient.WithReports(dashboardRepo, cfg.ReportsAPIURL)
+	}
+	dashboardSvc := service.NewDashboardService(dashboardRepo).WithRecurring(recurringSvc)
 
 	router, err := handler.NewRouter(handler.RouterDeps{
 		Log:            log,

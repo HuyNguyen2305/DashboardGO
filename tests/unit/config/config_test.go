@@ -12,7 +12,7 @@ import (
 
 var allKeys = []string{
 	"APP_ENV", "PORT", "DATABASE_URL", "DB_MAX_CONNS", "DB_MIN_CONNS",
-	"DB_QUERY_TIMEOUT", "SHUTDOWN_TIMEOUT", "BUSINESS_TZ", "CORS_ALLOWED_ORIGINS", "TRUSTED_PROXIES",
+	"DB_QUERY_TIMEOUT", "SHUTDOWN_TIMEOUT", "BUSINESS_TZ", "CORS_ALLOWED_ORIGINS", "TRUSTED_PROXIES", "REPORTS_API_URL",
 }
 
 // setEnv clears every config variable, then applies env. Empty values count as unset.
@@ -39,6 +39,7 @@ func TestLoadDefaults(t *testing.T) {
 	assert.Equal(t, "Asia/Ho_Chi_Minh", cfg.BusinessTZ.String())
 	assert.Empty(t, cfg.CORSOrigins)
 	assert.Empty(t, cfg.TrustedProxies, "no proxy is trusted unless configured")
+	assert.Empty(t, cfg.ReportsAPIURL, "widgets stay on this database unless ReportsGO is configured")
 
 	_, offset := time.Date(2026, 10, 1, 0, 0, 0, 0, cfg.BusinessTZ).Zone()
 	assert.Equal(t, 7*60*60, offset, "default business timezone must be GMT+7")
@@ -54,6 +55,7 @@ func TestLoadOverrides(t *testing.T) {
 		"DB_QUERY_TIMEOUT":     "3s",
 		"SHUTDOWN_TIMEOUT":     "20s",
 		"BUSINESS_TZ":          "UTC",
+		"REPORTS_API_URL":      "http://reports.test:8081/",
 		"CORS_ALLOWED_ORIGINS": " http://a.test , ,https://b.test:8443 ",
 		"TRUSTED_PROXIES":      "10.0.0.0/8, 192.168.1.5,::1",
 	})
@@ -70,6 +72,7 @@ func TestLoadOverrides(t *testing.T) {
 	assert.Equal(t, "UTC", cfg.BusinessTZ.String())
 	assert.Equal(t, []string{"http://a.test", "https://b.test:8443"}, cfg.CORSOrigins)
 	assert.Equal(t, []string{"10.0.0.0/8", "192.168.1.5", "::1"}, cfg.TrustedProxies)
+	assert.Equal(t, "http://reports.test:8081", cfg.ReportsAPIURL, "trailing slash is trimmed")
 }
 
 func TestLoadErrors(t *testing.T) {
@@ -91,6 +94,7 @@ func TestLoadErrors(t *testing.T) {
 		{"origin without scheme", map[string]string{"CORS_ALLOWED_ORIGINS": "localhost:5173"}, "CORS_ALLOWED_ORIGINS"},
 		{"origin with path", map[string]string{"CORS_ALLOWED_ORIGINS": "https://app.test/dashboard"}, "CORS_ALLOWED_ORIGINS"},
 		{"bad trusted proxy", map[string]string{"TRUSTED_PROXIES": "10.0.0.0/8,proxy.local"}, `"proxy.local" is not an IP`},
+		{"reports url without scheme", map[string]string{"REPORTS_API_URL": "localhost:8081"}, "REPORTS_API_URL"},
 		{"bad duration", map[string]string{"DB_QUERY_TIMEOUT": "fast"}, "DB_QUERY_TIMEOUT must be"},
 		{"negative duration", map[string]string{"SHUTDOWN_TIMEOUT": "-1s"}, "SHUTDOWN_TIMEOUT must be"},
 		{"unknown timezone", map[string]string{"BUSINESS_TZ": "Mars/Olympus"}, "BUSINESS_TZ"},

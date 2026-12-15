@@ -1,0 +1,251 @@
+// Package reportsclient reads dashboard numbers from the ReportsGO HTTP API.
+package reportsclient
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
+
+	"dashboardgo/internal/model"
+	"dashboardgo/internal/service"
+)
+
+const timeout = 5 * time.Second
+
+// reportMethods are the methods ReportsGO knows. The widget's "stripe" row stays empty:
+// ReportsGO files those payments under card or other.
+var reportMethods = []string{"cash", "check", "card", "other"}
+
+// statusPair maps a dashboard status key to the ReportsGO status that fills it.
+// shortcut: ReportsGO has no partial_paid, failed, write_off or invoiced; those rows stay empty.
+// Upgrade when ReportsGO reports them.
+type statusPair struct{ key, report string }
+
+var statuses = map[string]struct {
+	path  string
+	pairs []statusPair
+}{
+	model.DocTypeInvoice: {"invoices", []statusPair{{"draft", "draft"}, {"sent", "sent"}, {"paid", "paid"}, {"void", "void"}}},
+	model.DocTypeEstimate: {"estimates", []statusPair{
+		{"draft", "draft"}, {"pending", "sent"}, {"won", "accepted"}, {"lost", "declined"},
+	}},
+}
+
+type reportsRepo struct {
+	service.DashboardRepository
+	base string
+	hc   *http.Client
+}
+
+// WithReports returns repo with the Payments, Invoices, Estimates, Revenue per Month and Sales Forecast widget
+// queries, and the Stats row's Revenue and Collected, answered by ReportsGO at baseURL.
+// ReportsGO reports on its own data, not repo's database, and everything else (the rest of the Stats row, Invoices
+// Aging) still reads repo, so those totals will not match these.
+func WithReports(repo service.DashboardRepository, baseURL string) service.DashboardRepository {
+	return reportsRepo{DashboardRepository: repo, base: baseURL, hc: &http.Client{Timeout: timeout}}
+}
+
+// PaymentsByMethod asks payments-collected once per method; the first page's summary holds the totals.
+func (r reportsRepo) PaymentsByMethod(ctx context.Context, q model.PeriodQuery) ([]model.BreakdownRow, error) {
+	pairs := make([]statusPair, len(reportMethods))
+	for i, m := range reportMethods {
+		pairs[i] = statusPair{m, m}
+	}
+	return r.rows(ctx, "payments-collected", "method", pairs, q.Start, q.End)
+}
+
+// DocumentStatusBreakdown asks the invoices or estimates report once per status.
+func (r reportsRepo) DocumentStatusBreakdown(ctx context.Context, q model.DocumentsQuery) ([]model.BreakdownRow, error) {
+	s, ok := statuses[q.DocType]
+	if !ok {
+		return nil, fmt.Errorf("reports: unknown document type %q", q.DocType)
+	}
+	return r.rows(ctx, s.path, "status", s.pairs, q.Start, q.End)
+}
+
+// dateRange turns the period [start, end) into ReportsGO's inclusive from and to dates. An end at midnight
+// leaves that day out; an end cut at "now" keeps today, because a day is the finest cut ReportsGO has.
+func dateRange(start, end time.Time) (from, to string) {
+	return start.Format(time.DateOnly), end.Add(-time.Nanosecond).Format(time.DateOnly)
+}
+
+// Stats keeps the database's row and replaces Revenue (total-sales) and Collected (payments-collected).
+// shortcut: Revenue is the invoice total, which equals the subtotal only while the portal has no tax; revisit if tax is added.
+func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.DashboardStats, error) {
+	stats, err := r.DashboardRepository.Stats(ctx, q)
+	if err != nil || !q.End.After(q.Start) {
+		return stats, err
+	}
+	from, to := dateRange(q.Start, q.End)
+	v := url.Values{"from": {from}, "to": {to}, "limit": {"1"}}
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		_, stats.Revenue, err = r.summary(ctx, "total-sales", v)
+		return wrap("total-sales", err)
+	})
+	g.Go(func() (err error) {
+		_, stats.Collected, err = r.summary(ctx, "payments-collected", v)
+		return wrap("payments-collected", err)
+	})
+	if err := g.Wait(); err != nil {
+		return model.DashboardStats{}, err
+	}
+	return stats, nil
+}
+
+func wrap(path string, err error) error {
+	if err != nil {
+		return fmt.Errorf("reports %s: %w", path, err)
+	}
+	return nil
+}
+
+func (r reportsRepo) rows(ctx context.Context, path, param string, pairs []statusPair, start, end time.Time) ([]model.BreakdownRow, error) {
+	if !end.After(start) { // an empty period; ReportsGO would reject to < from
+		return nil, nil
+	}
+	from, to := dateRange(start, end)
+	rows := make([]model.BreakdownRow, len(pairs))
+	g, ctx := errgroup.WithContext(ctx)
+	for i, p := range pairs {
+		g.Go(func() error {
+			v := url.Values{param: {p.report}, "from": {from}, "to": {to}, "limit": {"1"}}
+			count, amount, err := r.summary(ctx, path, v)
+			if err != nil {
+				return fmt.Errorf("reports %s %s: %w", path, p.report, err)
+			}
+			rows[i] = model.BreakdownRow{Key: p.key, Count: count, Amount: amount}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// getJSON GETs path with v and decodes the JSON body into out.
+func (r reportsRepo) getJSON(ctx context.Context, path string, v url.Values, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/api/v1/reports/"+path+"?"+v.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := r.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		return fmt.Errorf("decode: %w", err)
+	}
+	return nil
+}
+
+// summary reads the first page's totals. Payments name the sum "amount", invoices and estimates "total".
+func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (int64, decimal.Decimal, error) {
+	var body struct {
+		Summary *struct {
+			Count  int64            `json:"count"`
+			Amount *decimal.Decimal `json:"amount"`
+			Total  *decimal.Decimal `json:"total"`
+		} `json:"summary"`
+	}
+	if err := r.getJSON(ctx, path, v, &body); err != nil {
+		return 0, decimal.Zero, err
+	}
+	s := body.Summary
+	switch {
+	case s == nil:
+		return 0, decimal.Zero, fmt.Errorf("no summary")
+	case s.Amount != nil:
+		return s.Count, *s.Amount, nil
+	case s.Total != nil:
+		return s.Count, *s.Total, nil
+	}
+	return 0, decimal.Zero, fmt.Errorf("summary has no amount or total")
+}
+
+// monthStarts lists the first day of each month of start's year, in start's location.
+func monthStarts(start time.Time) [12]time.Time {
+	var out [12]time.Time
+	for i := range out {
+		out[i] = time.Date(start.Year(), time.Month(i+1), 1, 0, 0, 0, 0, start.Location())
+	}
+	return out
+}
+
+// MonthlyRevenue reads the year's invoiced totals; the month that q.End cuts short comes from total-sales, so
+// invoices dated after End stay out as they do in the Stats row.
+// shortcut: one calendar year per call (the widget's range), and the cut is by invoice date, not by the instant.
+func (r reportsRepo) MonthlyRevenue(ctx context.Context, q model.MonthlyQuery) ([]model.MonthlyAmount, error) {
+	if !q.End.After(q.Start) {
+		return nil, nil
+	}
+	var body struct {
+		Months []decimal.Decimal `json:"months"`
+	}
+	if err := r.getJSON(ctx, "invoiced-by-month", url.Values{"year": {strconv.Itoa(q.Start.Year())}}, &body); err != nil {
+		return nil, fmt.Errorf("reports invoiced-by-month: %w", err)
+	}
+	if len(body.Months) != 12 {
+		return nil, fmt.Errorf("reports invoiced-by-month: got %d months", len(body.Months))
+	}
+
+	var out []model.MonthlyAmount
+	for i, start := range monthStarts(q.Start) {
+		next := start.AddDate(0, 1, 0)
+		switch {
+		case start.Before(q.Start) || !start.Before(q.End):
+			continue
+		case !next.After(q.End):
+			out = append(out, model.MonthlyAmount{Month: start, Amount: body.Months[i]})
+		default: // End falls inside this month
+			from, to := dateRange(start, q.End)
+			_, amount, err := r.summary(ctx, "total-sales", url.Values{"from": {from}, "to": {to}, "limit": {"1"}})
+			if err != nil {
+				return nil, fmt.Errorf("reports total-sales: %w", err)
+			}
+			out = append(out, model.MonthlyAmount{Month: start, Amount: amount})
+		}
+	}
+	return out, nil
+}
+
+// MonthlyForecast reads the year's forecast totals from sales-breakdown, whose first-page summary holds one
+// amount per month. ReportsGO also counts sent or paid invoices that have no job; the database query does not.
+func (r reportsRepo) MonthlyForecast(ctx context.Context, q model.MonthlyQuery) ([]model.MonthlyAmount, error) {
+	if !q.End.After(q.Start) {
+		return nil, nil
+	}
+	v := url.Values{"type": {"forecast"}, "by": {"client"}, "year": {strconv.Itoa(q.Start.Year())}, "limit": {"1"}}
+	var body struct {
+		Summary *struct {
+			Months []decimal.Decimal `json:"months"`
+		} `json:"summary"`
+	}
+	if err := r.getJSON(ctx, "sales-breakdown", v, &body); err != nil {
+		return nil, fmt.Errorf("reports sales-breakdown: %w", err)
+	}
+	if body.Summary == nil || len(body.Summary.Months) != 12 {
+		return nil, fmt.Errorf("reports sales-breakdown: no monthly summary")
+	}
+
+	var out []model.MonthlyAmount
+	for i, start := range monthStarts(q.Start) {
+		if !start.Before(q.Start) && start.Before(q.End) {
+			out = append(out, model.MonthlyAmount{Month: start, Amount: body.Summary.Months[i]})
+		}
+	}
+	return out, nil
+}
