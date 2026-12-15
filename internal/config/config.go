@@ -20,6 +20,7 @@ type Config struct {
 	Env             string
 	Port            int
 	DatabaseURL     string
+	ReportsAPIURL   string // ReportsGO base URL; empty keeps every widget on this database
 	DBMaxConns      int32
 	DBMinConns      int32
 	DBQueryTimeout  time.Duration
@@ -43,6 +44,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		Env:            getString("APP_ENV", "development"),
 		DatabaseURL:    os.Getenv("DATABASE_URL"),
+		ReportsAPIURL:  strings.TrimRight(os.Getenv("REPORTS_API_URL"), "/"),
 		CORSOrigins:    getList("CORS_ALLOWED_ORIGINS"),
 		TrustedProxies: getList("TRUSTED_PROXIES"),
 	}
@@ -51,6 +53,11 @@ func Load() (Config, error) {
 	}
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+
+	if u, perr := url.Parse(cfg.ReportsAPIURL); cfg.ReportsAPIURL != "" &&
+		(perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
+		errs = append(errs, fmt.Errorf("REPORTS_API_URL: %q must look like http://localhost:8081", cfg.ReportsAPIURL))
 	}
 
 	var err error
