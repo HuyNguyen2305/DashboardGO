@@ -166,10 +166,10 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 		{"both replaced, the rest kept", model.StatsQuery{Start: october.Start, End: october.End}, http.StatusOK,
 			model.DashboardStats{
 				Revenue: decimal.RequireFromString("100.50"), Collected: decimal.RequireFromString("40.25"),
-				JobsCompleted: 7, NewJobsBookedOnline: decimal.RequireFromString("3.00"), TotalNewJobs: decimal.RequireFromString("4.00"),
-			}, false, 2},
+				JobsCompleted: 7, NewJobsBookedOnline: decimal.RequireFromString("60.00"), TotalNewJobs: decimal.RequireFromString("90.00"),
+			}, false, 4},
 		{"reports error", model.StatsQuery{Start: october.Start, End: october.End}, http.StatusInternalServerError,
-			model.DashboardStats{}, true, 2},
+			model.DashboardStats{}, true, -1}, // a failed call cancels the others, so how many land varies
 		{"empty period keeps the database row", model.StatsQuery{Start: october.Start, End: october.Start}, http.StatusOK,
 			dbRow, false, 0},
 	}
@@ -182,6 +182,16 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 				paths = append(paths, r.URL.Path)
 				mu.Unlock()
 				w.WriteHeader(tc.status)
+				if r.URL.Path == "/api/v1/reports/new-jobs" {
+					assert.Equal(t, "2026-10-31", r.URL.Query().Get("to"))
+					total := "90.00"
+					if r.URL.Query().Get("status") != "" {
+						assert.Equal(t, "unconfirmed,confirmed,completed", r.URL.Query().Get("status"))
+						total = "60.00"
+					}
+					_, _ = w.Write([]byte(`{"summary":{"count":4,"total":"` + total + `"}}`))
+					return
+				}
 				if r.URL.Path == "/api/v1/reports/total-sales" {
 					_, _ = w.Write([]byte(`{"summary":{"count":3,"amount":"100.50"}}`))
 					return
@@ -200,7 +210,9 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tc.want, got)
 			}
-			assert.Len(t, paths, tc.calls)
+			if tc.calls >= 0 {
+				assert.Len(t, paths, tc.calls)
+			}
 		})
 	}
 }
@@ -303,4 +315,54 @@ func TestMonthlySeries(t *testing.T) {
 		_, _, err := monthly(t, bad, model.MonthlyQuery{Start: jan1, End: jan1.AddDate(1, 0, 0)})
 		require.Error(t, err)
 	})
+}
+
+func invoiceAging(base string, q model.AgingQuery) ([]model.BreakdownRow, error) {
+	return reportsclient.WithReports(nil, base).(interface {
+		InvoiceAging(context.Context, model.AgingQuery) ([]model.BreakdownRow, error)
+	}).InvoiceAging(context.Background(), q)
+}
+
+func TestInvoiceAging(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/reports/accounts-aging", r.URL.Path)
+		assert.Equal(t, "2026-10-12", r.URL.Query().Get("as_of"))
+		assert.Equal(t, "1", r.URL.Query().Get("limit"))
+		_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d0_30":"70.00","d31_60":"5.50","d61_90":"0.00",
+			"d90_plus":"9.00","total":"84.50","n0_30":3,"n31_60":1,"n61_90":0,"n90_plus":2}}`))
+	}))
+	defer srv.Close()
+
+	rows, err := invoiceAging(srv.URL, model.AgingQuery{AsOf: time.Date(2026, time.October, 12, 0, 0, 0, 0, time.UTC)})
+	require.NoError(t, err)
+	assert.Equal(t, []model.BreakdownRow{
+		{Key: "1_30", Count: 3, Amount: decimal.RequireFromString("70.00")},
+		{Key: "31_60", Count: 1, Amount: decimal.RequireFromString("5.50")},
+		{Key: "61_90", Amount: decimal.RequireFromString("0.00")},
+		{Key: "90_plus", Count: 2, Amount: decimal.RequireFromString("9.00")},
+	}, rows, "current is left to the service to fill with zero")
+}
+
+func TestInvoiceAgingErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"server error", http.StatusInternalServerError, `{"error":"boom"}`},
+		{"bad json", http.StatusOK, `not json`},
+		{"no summary", http.StatusOK, `{"data":[],"summary":null}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := invoiceAging(srv.URL, model.AgingQuery{AsOf: time.Now()})
+			require.Error(t, err)
+		})
+	}
 }

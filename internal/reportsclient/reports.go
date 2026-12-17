@@ -45,10 +45,10 @@ type reportsRepo struct {
 	hc   *http.Client
 }
 
-// WithReports returns repo with the Payments, Invoices, Estimates, Revenue per Month and Sales Forecast widget
-// queries, and the Stats row's Revenue and Collected, answered by ReportsGO at baseURL.
-// ReportsGO reports on its own data, not repo's database, and everything else (the rest of the Stats row, Invoices
-// Aging) still reads repo, so those totals will not match these.
+// WithReports returns repo with the Payments, Invoices, Estimates, Invoices Aging, Revenue per Month and Sales
+// Forecast widget queries, and the Stats row's Revenue, Collected and New Jobs sums, answered by ReportsGO at baseURL.
+// ReportsGO reports on its own data, not repo's database, and everything else (Jobs Completed)
+// still reads repo, so those totals will not match these.
 func WithReports(repo service.DashboardRepository, baseURL string) service.DashboardRepository {
 	return reportsRepo{DashboardRepository: repo, base: baseURL, hc: &http.Client{Timeout: timeout}}
 }
@@ -77,7 +77,10 @@ func dateRange(start, end time.Time) (from, to string) {
 	return start.Format(time.DateOnly), end.Add(-time.Nanosecond).Format(time.DateOnly)
 }
 
-// Stats keeps the database's row and replaces Revenue (total-sales) and Collected (payments-collected).
+// Stats keeps the database's row and replaces Revenue (total-sales), Collected (payments-collected) and the two
+// New Jobs sums (new-jobs: jobs created in the period, cancelled ones included in the total).
+// shortcut: every portal booking is online, so non-cancelled jobs stand in for Booked Online; add an online filter to
+// ReportsGO's new-jobs if it ever serves data that is not all online.
 // shortcut: Revenue is the invoice total, which equals the subtotal only while the portal has no tax; revisit if tax is added.
 func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.DashboardStats, error) {
 	stats, err := r.DashboardRepository.Stats(ctx, q)
@@ -95,10 +98,51 @@ func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.Dashb
 		_, stats.Collected, err = r.summary(ctx, "payments-collected", v)
 		return wrap("payments-collected", err)
 	})
+	g.Go(func() (err error) {
+		_, stats.TotalNewJobs, err = r.summary(ctx, "new-jobs", v)
+		return wrap("new-jobs", err)
+	})
+	g.Go(func() (err error) {
+		online := url.Values{"from": {from}, "to": {to}, "limit": {"1"}, "status": {"unconfirmed,confirmed,completed"}}
+		_, stats.NewJobsBookedOnline, err = r.summary(ctx, "new-jobs", online)
+		return wrap("new-jobs booked online", err)
+	})
 	if err := g.Wait(); err != nil {
 		return model.DashboardStats{}, err
 	}
 	return stats, nil
+}
+
+// InvoiceAging reads accounts-aging's summary as of q.AsOf (a local midnight, so Format gives the local date).
+// shortcut: ReportsGO ages by invoice date and has no due date, so "current" stays empty and "1_30" holds its
+// 0 to 30 days. Upgrade when ReportsGO ages by due date.
+func (r reportsRepo) InvoiceAging(ctx context.Context, q model.AgingQuery) ([]model.BreakdownRow, error) {
+	var body struct {
+		Summary *struct {
+			D0to30  decimal.Decimal `json:"d0_30"`
+			D31to60 decimal.Decimal `json:"d31_60"`
+			D61to90 decimal.Decimal `json:"d61_90"`
+			D90Plus decimal.Decimal `json:"d90_plus"`
+			N0to30  int64           `json:"n0_30"`
+			N31to60 int64           `json:"n31_60"`
+			N61to90 int64           `json:"n61_90"`
+			N90Plus int64           `json:"n90_plus"`
+		} `json:"summary"`
+	}
+	v := url.Values{"as_of": {q.AsOf.Format(time.DateOnly)}, "limit": {"1"}}
+	if err := r.getJSON(ctx, "accounts-aging", v, &body); err != nil {
+		return nil, wrap("accounts-aging", err)
+	}
+	s := body.Summary
+	if s == nil {
+		return nil, wrap("accounts-aging", fmt.Errorf("no summary"))
+	}
+	return []model.BreakdownRow{
+		{Key: "1_30", Count: s.N0to30, Amount: s.D0to30},
+		{Key: "31_60", Count: s.N31to60, Amount: s.D31to60},
+		{Key: "61_90", Count: s.N61to90, Amount: s.D61to90},
+		{Key: "90_plus", Count: s.N90Plus, Amount: s.D90Plus},
+	}, nil
 }
 
 func wrap(path string, err error) error {

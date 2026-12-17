@@ -30,6 +30,10 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 		case "/api/v1/reports/invoiced-by-month":
 			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00"}`))
 			return
+		case "/api/v1/reports/accounts-aging":
+			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d0_30":"70.00","d31_60":"0.00","d61_90":"0.00","d90_plus":"30.00",
+				"total":"100.00","n0_30":2,"n31_60":0,"n61_90":0,"n90_plus":1}}`))
+			return
 		case "/api/v1/reports/sales-breakdown":
 			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":0,"months":` + months + `,"total":"78.00"}}`))
 			return
@@ -40,6 +44,10 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 			body = `{"count":5,"amount":"300.00"}`
 		case r.URL.Query().Get("method") == "card":
 			body = `{"count":3,"amount":"300.00"}`
+		case r.URL.Path == "/api/v1/reports/new-jobs" && r.URL.Query().Get("status") != "":
+			body = `{"count":2,"total":"60.00"}`
+		case r.URL.Path == "/api/v1/reports/new-jobs":
+			body = `{"count":3,"total":"90.00"}`
 		case r.URL.Path == "/api/v1/reports/total-sales":
 			body = `{"count":1,"amount":"500.00"}`
 		case r.URL.Path == "/api/v1/reports/invoices" && r.URL.Query().Get("status") == "paid":
@@ -69,6 +77,8 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	testEnv{srv: srv, pool: env.pool}.getJSON(t, "/api/v1/dashboard/stats", &stats)
 	assert.Equal(t, "500.00", stats.Revenue)
 	assert.Equal(t, "300.00", stats.Collected)
+	assert.Equal(t, "90.00", stats.TotalNewJobs)
+	assert.Equal(t, "60.00", stats.NewJobsBookedOnline)
 
 	var revenue dto.YearSeriesResponse
 	var forecast dto.SalesForecastResponse
@@ -93,6 +103,14 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	assert.EqualValues(t, 2, rowCount(invoices, "paid"))
 	assert.Equal(t, "40.00", estimates.TotalAmount)
 	assert.EqualValues(t, 1, rowCount(estimates, "won"))
+
+	var aging dto.AgingResponse
+	srvEnv.getJSON(t, "/api/v1/dashboard/invoices/aging", &aging)
+	assert.Equal(t, "100.00", aging.TotalAmount)
+	assert.EqualValues(t, 3, aging.TotalCount)
+	assert.Len(t, aging.Rows, 5, "current is filled with zero")
+	assert.Equal(t, "current", aging.Rows[0].Key)
+	assert.EqualValues(t, 0, aging.Rows[0].Count)
 }
 
 func rowCount(b dto.BreakdownResponse, key string) int64 {
