@@ -366,3 +366,93 @@ func TestInvoiceAgingErrors(t *testing.T) {
 		})
 	}
 }
+
+func jobsRepo(base string) interface {
+	JobStatusBreakdown(context.Context, model.JobsQuery) ([]model.BreakdownRow, error)
+	JobDailyCounts(context.Context, model.JobsQuery) ([]model.DayStatusCount, error)
+} {
+	return reportsclient.WithReports(nil, base).(interface {
+		JobStatusBreakdown(context.Context, model.JobsQuery) ([]model.BreakdownRow, error)
+		JobDailyCounts(context.Context, model.JobsQuery) ([]model.DayStatusCount, error)
+	})
+}
+
+var octoberJobs = model.JobsQuery{Start: october.Start, End: october.End, Staff: model.StaffFilter{IDs: []int64{9}}}
+
+func TestJobStatusBreakdown(t *testing.T) {
+	sums := map[string]string{
+		"unconfirmed,confirmed": `{"count":5,"invoice_value":"500.00"}`,
+		"completed":             `{"count":2,"invoice_value":"80.00"}`,
+		"cancelled":             `{"count":1,"invoice_value":"0.00"}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/reports/service-lookup", r.URL.Path)
+		q := r.URL.Query()
+		assert.Equal(t, "2026-10-01", q.Get("from"))
+		assert.Equal(t, "2026-10-31", q.Get("to"))
+		assert.Empty(t, q.Get("staff_ids"), "ReportsGO has no staff")
+		_, _ = w.Write([]byte(`{"data":[],"summary":` + sums[q.Get("status")] + `}`))
+	}))
+	defer srv.Close()
+
+	rows, err := jobsRepo(srv.URL).JobStatusBreakdown(context.Background(), octoberJobs)
+	require.NoError(t, err)
+	assert.Equal(t, []model.BreakdownRow{
+		{Key: "incomplete", Count: 5, Amount: decimal.RequireFromString("500.00")},
+		{Key: "completed", Count: 2, Amount: decimal.RequireFromString("80.00")},
+		{Key: "canceled", Count: 1, Amount: decimal.RequireFromString("0.00")},
+	}, rows)
+
+	rows, err = jobsRepo(srv.URL).JobStatusBreakdown(context.Background(), model.JobsQuery{Start: october.Start, End: october.Start})
+	require.NoError(t, err)
+	assert.Empty(t, rows, "an empty period skips the call")
+}
+
+func TestJobDailyCounts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "2026-10-31", r.URL.Query().Get("to"))
+		_, _ = w.Write([]byte(`{"data":[],"summary":{"count":4,"daily":[
+			{"date":"2026-10-02","status":"unconfirmed","count":1},
+			{"date":"2026-10-02","status":"confirmed","count":2},
+			{"date":"2026-10-03","status":"cancelled","count":1}]}}`))
+	}))
+	defer srv.Close()
+
+	got, err := jobsRepo(srv.URL).JobDailyCounts(context.Background(), octoberJobs)
+	require.NoError(t, err)
+	day := func(d int) time.Time { return time.Date(2026, time.October, d, 0, 0, 0, 0, time.UTC) }
+	assert.Equal(t, []model.DayStatusCount{
+		{Day: day(2), Status: "incomplete", Count: 1},
+		{Day: day(2), Status: "incomplete", Count: 2},
+		{Day: day(3), Status: "canceled", Count: 1},
+	}, got, "ReportsGO's unconfirmed and confirmed are both incomplete; the service adds them per day")
+}
+
+func TestJobsErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"server error", http.StatusInternalServerError, `{"error":"boom"}`},
+		{"bad json", http.StatusOK, `not json`},
+		{"no summary", http.StatusOK, `{"data":[],"summary":null}`},
+		{"bad date", http.StatusOK, `{"summary":{"daily":[{"date":"x","status":"completed","count":1}]}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := jobsRepo(srv.URL).JobDailyCounts(context.Background(), octoberJobs)
+			require.Error(t, err)
+			if tc.name != "bad date" {
+				_, err = jobsRepo(srv.URL).JobStatusBreakdown(context.Background(), octoberJobs)
+				require.Error(t, err)
+			}
+		})
+	}
+}
