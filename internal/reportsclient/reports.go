@@ -39,13 +39,25 @@ var statuses = map[string]struct {
 	}},
 }
 
+// jobPairs maps the widget's job statuses to ReportsGO's (a comma-separated list is one multi-value filter).
+// shortcut: ReportsGO has no reschedule, terminated or workpool, so those rows stay zero, and its jobs have no
+// staff, so the Jobs widget's staff filter is ignored. A cancelled job adds no amount there. Upgrade when
+// ReportsGO reports them.
+var jobPairs = []statusPair{
+	{"incomplete", "unconfirmed,confirmed"}, {"completed", "completed"}, {"canceled", "cancelled"},
+}
+
+var jobKeys = map[string]string{
+	"unconfirmed": "incomplete", "confirmed": "incomplete", "completed": "completed", "cancelled": "canceled",
+}
+
 type reportsRepo struct {
 	service.DashboardRepository
 	base string
 	hc   *http.Client
 }
 
-// WithReports returns repo with the Payments, Invoices, Estimates, Invoices Aging, Revenue per Month and Sales
+// WithReports returns repo with the Payments, Invoices, Estimates, Jobs, Invoices Aging, Revenue per Month and Sales
 // Forecast widget queries, and the Stats row's Revenue, Collected and New Jobs sums, answered by ReportsGO at baseURL.
 // ReportsGO reports on its own data, not repo's database, and everything else (Jobs Completed)
 // still reads repo, so those totals will not match these.
@@ -111,6 +123,48 @@ func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.Dashb
 		return model.DashboardStats{}, err
 	}
 	return stats, nil
+}
+
+// JobStatusBreakdown asks service-lookup once per mapped status; q.Staff is ignored (see jobPairs).
+func (r reportsRepo) JobStatusBreakdown(ctx context.Context, q model.JobsQuery) ([]model.BreakdownRow, error) {
+	return r.rows(ctx, "service-lookup", "status", jobPairs, q.Start, q.End)
+}
+
+// JobDailyCounts reads service-lookup's daily counts, which ReportsGO groups by day in its own time zone.
+func (r reportsRepo) JobDailyCounts(ctx context.Context, q model.JobsQuery) ([]model.DayStatusCount, error) {
+	if !q.End.After(q.Start) {
+		return nil, nil
+	}
+	from, to := dateRange(q.Start, q.End)
+	var body struct {
+		Summary *struct {
+			Daily []struct {
+				Date   string `json:"date"`
+				Status string `json:"status"`
+				Count  int64  `json:"count"`
+			} `json:"daily"`
+		} `json:"summary"`
+	}
+	v := url.Values{"from": {from}, "to": {to}, "limit": {"1"}}
+	if err := r.getJSON(ctx, "service-lookup", v, &body); err != nil {
+		return nil, wrap("service-lookup", err)
+	}
+	if body.Summary == nil {
+		return nil, wrap("service-lookup", fmt.Errorf("no summary"))
+	}
+	var out []model.DayStatusCount
+	for _, d := range body.Summary.Daily {
+		key, ok := jobKeys[d.Status]
+		if !ok {
+			continue
+		}
+		day, err := time.Parse(time.DateOnly, d.Date)
+		if err != nil {
+			return nil, wrap("service-lookup", err)
+		}
+		out = append(out, model.DayStatusCount{Day: day, Status: key, Count: d.Count})
+	}
+	return out, nil
 }
 
 // InvoiceAging reads accounts-aging's summary as of q.AsOf (a local midnight, so Format gives the local date).
@@ -196,13 +250,14 @@ func (r reportsRepo) getJSON(ctx context.Context, path string, v url.Values, out
 	return nil
 }
 
-// summary reads the first page's totals. Payments name the sum "amount", invoices and estimates "total".
+// summary reads the first page's totals. Payments name the sum "amount", invoices and estimates "total", service lookup "invoice_value".
 func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (int64, decimal.Decimal, error) {
 	var body struct {
 		Summary *struct {
 			Count  int64            `json:"count"`
 			Amount *decimal.Decimal `json:"amount"`
 			Total  *decimal.Decimal `json:"total"`
+			Value  *decimal.Decimal `json:"invoice_value"`
 		} `json:"summary"`
 	}
 	if err := r.getJSON(ctx, path, v, &body); err != nil {
@@ -216,8 +271,10 @@ func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (in
 		return s.Count, *s.Amount, nil
 	case s.Total != nil:
 		return s.Count, *s.Total, nil
+	case s.Value != nil:
+		return s.Count, *s.Value, nil
 	}
-	return 0, decimal.Zero, fmt.Errorf("summary has no amount or total")
+	return 0, decimal.Zero, fmt.Errorf("summary has no amount, total or invoice_value")
 }
 
 // monthStarts lists the first day of each month of start's year, in start's location.

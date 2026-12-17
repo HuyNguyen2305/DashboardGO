@@ -30,6 +30,13 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 		case "/api/v1/reports/invoiced-by-month":
 			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00"}`))
 			return
+		case "/api/v1/reports/service-lookup":
+			total := `{"count":3,"invoice_value":"90.00"`
+			if r.URL.Query().Get("status") == "cancelled" {
+				total = `{"count":1,"invoice_value":"0.00"`
+			}
+			_, _ = w.Write([]byte(`{"data":[],"summary":` + total + `,"daily":[{"date":"2026-10-12","status":"confirmed","count":2},{"date":"2026-10-12","status":"cancelled","count":1}]}}`))
+			return
 		case "/api/v1/reports/accounts-aging":
 			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d0_30":"70.00","d31_60":"0.00","d61_90":"0.00","d90_plus":"30.00",
 				"total":"100.00","n0_30":2,"n31_60":0,"n61_90":0,"n90_plus":1}}`))
@@ -103,6 +110,17 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	assert.EqualValues(t, 2, rowCount(invoices, "paid"))
 	assert.Equal(t, "40.00", estimates.TotalAmount)
 	assert.EqualValues(t, 1, rowCount(estimates, "won"))
+
+	var jobs dto.JobsResponse
+	srvEnv.getJSON(t, "/api/v1/dashboard/jobs", &jobs)
+	assert.EqualValues(t, 3, rowCount(jobs.BreakdownResponse, "incomplete"))
+	assert.EqualValues(t, 1, rowCount(jobs.BreakdownResponse, "canceled"))
+	assert.EqualValues(t, 0, rowCount(jobs.BreakdownResponse, "workpool"), "ReportsGO has no workpool jobs")
+	var incomplete int64
+	for _, d := range jobs.Daily {
+		incomplete += d.Counts["incomplete"]
+	}
+	assert.EqualValues(t, 2, incomplete, "the daily chart comes from summary.daily")
 
 	var aging dto.AgingResponse
 	srvEnv.getJSON(t, "/api/v1/dashboard/invoices/aging", &aging)
