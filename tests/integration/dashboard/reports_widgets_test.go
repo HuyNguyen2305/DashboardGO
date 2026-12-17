@@ -86,6 +86,7 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	assert.Equal(t, "300.00", stats.Collected)
 	assert.Equal(t, "90.00", stats.TotalNewJobs)
 	assert.Equal(t, "60.00", stats.NewJobsBookedOnline)
+	assert.EqualValues(t, 3, stats.JobsCompleted, "service-lookup's count with status=completed")
 
 	var revenue dto.YearSeriesResponse
 	var forecast dto.SalesForecastResponse
