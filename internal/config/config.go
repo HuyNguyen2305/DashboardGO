@@ -21,8 +21,9 @@ type Config struct {
 	Port          int
 	DatabaseURL   string
 	ReportsAPIURL string // ReportsGO base URL; empty keeps every widget on this database
-	// ReportsBookingHorizonDays copies the portal's BOOKING_HORIZON_DAYS: its series visits that many days ahead are
-	// already jobs in ReportsGO, so the Sales Forecast projects recurring series only beyond them.
+	// ReportsBookingHorizonDays is how many days ahead the portal has already turned series visits into jobs (its
+	// JOB_LEAD_HOURS / 24, rounded up): ReportsGO counts those, so the Sales Forecast projects series only beyond them.
+	// shortcut: exact only while the portal's generation timer runs faster than its lead time; raise it if visits go missing.
 	ReportsBookingHorizonDays int
 	DBMaxConns                int32
 	DBMinConns                int32
@@ -64,7 +65,7 @@ func Load() (Config, error) {
 	}
 
 	var err error
-	if cfg.ReportsBookingHorizonDays, err = getInt("REPORTS_BOOKING_HORIZON_DAYS", 90); err != nil {
+	if cfg.ReportsBookingHorizonDays, err = getInt("REPORTS_BOOKING_HORIZON_DAYS", 1); err != nil {
 		errs = append(errs, err)
 	} else if cfg.ReportsBookingHorizonDays < 0 {
 		errs = append(errs, fmt.Errorf("REPORTS_BOOKING_HORIZON_DAYS must not be negative, got %d", cfg.ReportsBookingHorizonDays))

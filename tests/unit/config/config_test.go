@@ -41,7 +41,7 @@ func TestLoadDefaults(t *testing.T) {
 	assert.Empty(t, cfg.CORSOrigins)
 	assert.Empty(t, cfg.TrustedProxies, "no proxy is trusted unless configured")
 	assert.Empty(t, cfg.ReportsAPIURL, "widgets stay on this database unless ReportsGO is configured")
-	assert.Equal(t, 90, cfg.ReportsBookingHorizonDays, "the portal's default booking horizon")
+	assert.Equal(t, 1, cfg.ReportsBookingHorizonDays, "the portal's default 24-hour job lead time")
 
 	_, offset := time.Date(2026, 10, 1, 0, 0, 0, 0, cfg.BusinessTZ).Zone()
 	assert.Equal(t, 7*60*60, offset, "default business timezone must be GMT+7")

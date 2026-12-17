@@ -25,7 +25,7 @@ type recurringForecaster struct {
 // NewRecurringForecaster projects the active recurring series of ReportsGO at baseURL into the Sales Forecast.
 // ReportsGO's own forecast already counts the series visits that exist as jobs, which the portal generates
 // horizonDays ahead, so only the visits after that are projected here, in the business zone loc.
-// shortcut: horizonDays copies the portal's BOOKING_HORIZON_DAYS and can drift; a year repeats as 12 months; a series
+// shortcut: horizonDays copies the portal's JOB_LEAD_HOURS (in days) and can drift; a year repeats as 12 months; a series
 // edited visit by visit is projected as if it ran untouched. Upgrade when ReportsGO exposes the generated-through date.
 func NewRecurringForecaster(baseURL string, loc *time.Location, horizonDays int, now func() time.Time) service.RecurringForecaster {
 	return recurringForecaster{
