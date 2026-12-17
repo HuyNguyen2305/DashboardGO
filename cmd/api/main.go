@@ -68,7 +68,12 @@ func run() error {
 	if cfg.ReportsAPIURL != "" {
 		dashboardRepo = reportsclient.WithReports(dashboardRepo, cfg.ReportsAPIURL)
 	}
-	dashboardSvc := service.NewDashboardService(dashboardRepo).WithRecurring(recurringSvc)
+	var forecaster service.RecurringForecaster = recurringSvc
+	if cfg.ReportsAPIURL != "" {
+		// The forecast then follows ReportsGO's real series, not the plans kept in this database.
+		forecaster = reportsclient.NewRecurringForecaster(cfg.ReportsAPIURL, cfg.BusinessTZ, cfg.ReportsBookingHorizonDays, time.Now)
+	}
+	dashboardSvc := service.NewDashboardService(dashboardRepo).WithRecurring(forecaster)
 
 	router, err := handler.NewRouter(handler.RouterDeps{
 		Log:            log,

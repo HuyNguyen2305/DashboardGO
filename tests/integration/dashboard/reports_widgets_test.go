@@ -37,6 +37,10 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":[],"summary":` + total + `,"daily":[{"date":"2026-10-12","status":"confirmed","count":2},{"date":"2026-10-12","status":"cancelled","count":1}]}}`))
 			return
+		case "/api/v1/reports/recurring-invoices":
+			_, _ = w.Write([]byte(`{"data":[{"repeats":{"unit":"month","interval":1,"weekday":null,"occurrences":null},
+				"total_value":"7.00","started_on":"2026-01-15","ends_on":null}],"page":{"limit":200,"has_more":false,"next_cursor":null}}`))
+			return
 		case "/api/v1/reports/accounts-aging":
 			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d0_30":"70.00","d31_60":"0.00","d61_90":"0.00","d90_plus":"30.00",
 				"total":"100.00","n0_30":2,"n31_60":0,"n61_90":0,"n90_plus":1}}`))
@@ -66,12 +70,14 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	}))
 	t.Cleanup(reports.Close)
 
-	dates := daterange.NewResolver(businessTZ(t), func() time.Time { return time.Date(2026, time.October, 12, 10, 0, 0, 0, businessTZ(t)) })
+	now := func() time.Time { return time.Date(2026, time.October, 12, 10, 0, 0, 0, businessTZ(t)) }
+	dates := daterange.NewResolver(businessTZ(t), now)
 	repo := reportsclient.WithReports(repository.NewDashboardRepository(env.pool, 5*time.Second), reports.URL)
 	router, err := handler.NewRouter(handler.RouterDeps{
-		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Health:    handler.NewHealthHandler(env.pool, time.Second),
-		Dashboard: handler.NewDashboardHandler(service.NewDashboardService(repo), dates),
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Health: handler.NewHealthHandler(env.pool, time.Second),
+		Dashboard: handler.NewDashboardHandler(service.NewDashboardService(repo).
+			WithRecurring(reportsclient.NewRecurringForecaster(reports.URL, businessTZ(t), 0, now)), dates),
 	})
 	require.NoError(t, err)
 	srv := httptest.NewServer(router)
@@ -97,6 +103,7 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	assert.Equal(t, "500.00", revenue.Months[9].Amount, "October is cut at now, from total-sales")
 	assert.Equal(t, "0.00", revenue.Months[10].Amount, "months after now stay empty")
 	assert.Equal(t, "12.00", forecast.Months[11].Amount)
+	assert.Equal(t, "21.00", forecast.RecurringTotal, "the series' visits on Oct 15, Nov 15 and Dec 15 come from recurring-invoices")
 
 	assert.Equal(t, "300.00", got.TotalAmount)
 	assert.EqualValues(t, 3, got.TotalCount)
