@@ -58,9 +58,9 @@ type reportsRepo struct {
 }
 
 // WithReports returns repo with the Payments, Invoices, Estimates, Jobs, Invoices Aging, Revenue per Month and Sales
-// Forecast widget queries, and the Stats row's Revenue, Collected and New Jobs sums, answered by ReportsGO at baseURL.
-// ReportsGO reports on its own data, not repo's database, and everything else (Jobs Completed)
-// still reads repo, so those totals will not match these.
+// Forecast widget queries, and the whole Stats row, answered by ReportsGO at baseURL.
+// ReportsGO reports on its own data, not repo's database, and everything else (Revenue by Staff, Active Services,
+// Tags, Customers by Source) still reads repo, so those totals will not match these.
 func WithReports(repo service.DashboardRepository, baseURL string) service.DashboardRepository {
 	return reportsRepo{DashboardRepository: repo, base: baseURL, hc: &http.Client{Timeout: timeout}}
 }
@@ -89,8 +89,11 @@ func dateRange(start, end time.Time) (from, to string) {
 	return start.Format(time.DateOnly), end.Add(-time.Nanosecond).Format(time.DateOnly)
 }
 
-// Stats keeps the database's row and replaces Revenue (total-sales), Collected (payments-collected) and the two
-// New Jobs sums (new-jobs: jobs created in the period, cancelled ones included in the total).
+// Stats keeps the database's row and replaces Revenue (total-sales), Collected (payments-collected), the two
+// New Jobs sums (new-jobs: jobs created in the period, cancelled ones included in the total) and Jobs Completed
+// (service-lookup).
+// shortcut: ReportsGO has no completion date, so Jobs Completed counts completed jobs scheduled in the period, not
+// jobs finished in it; upgrade when ReportsGO exposes a completion date.
 // shortcut: every portal booking is online, so non-cancelled jobs stand in for Booked Online; add an online filter to
 // ReportsGO's new-jobs if it ever serves data that is not all online.
 // shortcut: Revenue is the invoice total, which equals the subtotal only while the portal has no tax; revisit if tax is added.
@@ -118,6 +121,11 @@ func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.Dashb
 		online := url.Values{"from": {from}, "to": {to}, "limit": {"1"}, "status": {"unconfirmed,confirmed,completed"}}
 		_, stats.NewJobsBookedOnline, err = r.summary(ctx, "new-jobs", online)
 		return wrap("new-jobs booked online", err)
+	})
+	g.Go(func() (err error) {
+		done := url.Values{"from": {from}, "to": {to}, "limit": {"1"}, "status": {"completed"}}
+		stats.JobsCompleted, _, err = r.summary(ctx, "service-lookup", done)
+		return wrap("service-lookup completed", err)
 	})
 	if err := g.Wait(); err != nil {
 		return model.DashboardStats{}, err
