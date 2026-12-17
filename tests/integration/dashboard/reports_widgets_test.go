@@ -30,6 +30,10 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 		case "/api/v1/reports/invoiced-by-month":
 			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00"}`))
 			return
+		case "/api/v1/reports/accounts-aging":
+			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d0_30":"70.00","d31_60":"0.00","d61_90":"0.00","d90_plus":"30.00",
+				"total":"100.00","n0_30":2,"n31_60":0,"n61_90":0,"n90_plus":1}}`))
+			return
 		case "/api/v1/reports/sales-breakdown":
 			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":0,"months":` + months + `,"total":"78.00"}}`))
 			return
@@ -93,6 +97,14 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	assert.EqualValues(t, 2, rowCount(invoices, "paid"))
 	assert.Equal(t, "40.00", estimates.TotalAmount)
 	assert.EqualValues(t, 1, rowCount(estimates, "won"))
+
+	var aging dto.AgingResponse
+	srvEnv.getJSON(t, "/api/v1/dashboard/invoices/aging", &aging)
+	assert.Equal(t, "100.00", aging.TotalAmount)
+	assert.EqualValues(t, 3, aging.TotalCount)
+	assert.Len(t, aging.Rows, 5, "current is filled with zero")
+	assert.Equal(t, "current", aging.Rows[0].Key)
+	assert.EqualValues(t, 0, aging.Rows[0].Count)
 }
 
 func rowCount(b dto.BreakdownResponse, key string) int64 {

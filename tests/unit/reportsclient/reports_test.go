@@ -304,3 +304,53 @@ func TestMonthlySeries(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func invoiceAging(base string, q model.AgingQuery) ([]model.BreakdownRow, error) {
+	return reportsclient.WithReports(nil, base).(interface {
+		InvoiceAging(context.Context, model.AgingQuery) ([]model.BreakdownRow, error)
+	}).InvoiceAging(context.Background(), q)
+}
+
+func TestInvoiceAging(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/reports/accounts-aging", r.URL.Path)
+		assert.Equal(t, "2026-10-12", r.URL.Query().Get("as_of"))
+		assert.Equal(t, "1", r.URL.Query().Get("limit"))
+		_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d0_30":"70.00","d31_60":"5.50","d61_90":"0.00",
+			"d90_plus":"9.00","total":"84.50","n0_30":3,"n31_60":1,"n61_90":0,"n90_plus":2}}`))
+	}))
+	defer srv.Close()
+
+	rows, err := invoiceAging(srv.URL, model.AgingQuery{AsOf: time.Date(2026, time.October, 12, 0, 0, 0, 0, time.UTC)})
+	require.NoError(t, err)
+	assert.Equal(t, []model.BreakdownRow{
+		{Key: "1_30", Count: 3, Amount: decimal.RequireFromString("70.00")},
+		{Key: "31_60", Count: 1, Amount: decimal.RequireFromString("5.50")},
+		{Key: "61_90", Amount: decimal.RequireFromString("0.00")},
+		{Key: "90_plus", Count: 2, Amount: decimal.RequireFromString("9.00")},
+	}, rows, "current is left to the service to fill with zero")
+}
+
+func TestInvoiceAgingErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"server error", http.StatusInternalServerError, `{"error":"boom"}`},
+		{"bad json", http.StatusOK, `not json`},
+		{"no summary", http.StatusOK, `{"data":[],"summary":null}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := invoiceAging(srv.URL, model.AgingQuery{AsOf: time.Now()})
+			require.Error(t, err)
+		})
+	}
+}
