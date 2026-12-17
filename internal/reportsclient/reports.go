@@ -46,8 +46,8 @@ type reportsRepo struct {
 }
 
 // WithReports returns repo with the Payments, Invoices, Estimates, Invoices Aging, Revenue per Month and Sales
-// Forecast widget queries, and the Stats row's Revenue and Collected, answered by ReportsGO at baseURL.
-// ReportsGO reports on its own data, not repo's database, and everything else (the rest of the Stats row)
+// Forecast widget queries, and the Stats row's Revenue, Collected and New Jobs sums, answered by ReportsGO at baseURL.
+// ReportsGO reports on its own data, not repo's database, and everything else (Jobs Completed)
 // still reads repo, so those totals will not match these.
 func WithReports(repo service.DashboardRepository, baseURL string) service.DashboardRepository {
 	return reportsRepo{DashboardRepository: repo, base: baseURL, hc: &http.Client{Timeout: timeout}}
@@ -77,7 +77,10 @@ func dateRange(start, end time.Time) (from, to string) {
 	return start.Format(time.DateOnly), end.Add(-time.Nanosecond).Format(time.DateOnly)
 }
 
-// Stats keeps the database's row and replaces Revenue (total-sales) and Collected (payments-collected).
+// Stats keeps the database's row and replaces Revenue (total-sales), Collected (payments-collected) and the two
+// New Jobs sums (new-jobs: jobs created in the period, cancelled ones included in the total).
+// shortcut: every portal booking is online, so non-cancelled jobs stand in for Booked Online; add an online filter to
+// ReportsGO's new-jobs if it ever serves data that is not all online.
 // shortcut: Revenue is the invoice total, which equals the subtotal only while the portal has no tax; revisit if tax is added.
 func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.DashboardStats, error) {
 	stats, err := r.DashboardRepository.Stats(ctx, q)
@@ -94,6 +97,15 @@ func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.Dashb
 	g.Go(func() (err error) {
 		_, stats.Collected, err = r.summary(ctx, "payments-collected", v)
 		return wrap("payments-collected", err)
+	})
+	g.Go(func() (err error) {
+		_, stats.TotalNewJobs, err = r.summary(ctx, "new-jobs", v)
+		return wrap("new-jobs", err)
+	})
+	g.Go(func() (err error) {
+		online := url.Values{"from": {from}, "to": {to}, "limit": {"1"}, "status": {"unconfirmed,confirmed,completed"}}
+		_, stats.NewJobsBookedOnline, err = r.summary(ctx, "new-jobs", online)
+		return wrap("new-jobs booked online", err)
 	})
 	if err := g.Wait(); err != nil {
 		return model.DashboardStats{}, err

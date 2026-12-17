@@ -44,6 +44,10 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 			body = `{"count":5,"amount":"300.00"}`
 		case r.URL.Query().Get("method") == "card":
 			body = `{"count":3,"amount":"300.00"}`
+		case r.URL.Path == "/api/v1/reports/new-jobs" && r.URL.Query().Get("status") != "":
+			body = `{"count":2,"total":"60.00"}`
+		case r.URL.Path == "/api/v1/reports/new-jobs":
+			body = `{"count":3,"total":"90.00"}`
 		case r.URL.Path == "/api/v1/reports/total-sales":
 			body = `{"count":1,"amount":"500.00"}`
 		case r.URL.Path == "/api/v1/reports/invoices" && r.URL.Query().Get("status") == "paid":
@@ -73,6 +77,8 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	testEnv{srv: srv, pool: env.pool}.getJSON(t, "/api/v1/dashboard/stats", &stats)
 	assert.Equal(t, "500.00", stats.Revenue)
 	assert.Equal(t, "300.00", stats.Collected)
+	assert.Equal(t, "90.00", stats.TotalNewJobs)
+	assert.Equal(t, "60.00", stats.NewJobsBookedOnline)
 
 	var revenue dto.YearSeriesResponse
 	var forecast dto.SalesForecastResponse

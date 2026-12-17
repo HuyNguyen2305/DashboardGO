@@ -166,10 +166,10 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 		{"both replaced, the rest kept", model.StatsQuery{Start: october.Start, End: october.End}, http.StatusOK,
 			model.DashboardStats{
 				Revenue: decimal.RequireFromString("100.50"), Collected: decimal.RequireFromString("40.25"),
-				JobsCompleted: 7, NewJobsBookedOnline: decimal.RequireFromString("3.00"), TotalNewJobs: decimal.RequireFromString("4.00"),
-			}, false, 2},
+				JobsCompleted: 7, NewJobsBookedOnline: decimal.RequireFromString("60.00"), TotalNewJobs: decimal.RequireFromString("90.00"),
+			}, false, 4},
 		{"reports error", model.StatsQuery{Start: october.Start, End: october.End}, http.StatusInternalServerError,
-			model.DashboardStats{}, true, 2},
+			model.DashboardStats{}, true, -1}, // a failed call cancels the others, so how many land varies
 		{"empty period keeps the database row", model.StatsQuery{Start: october.Start, End: october.Start}, http.StatusOK,
 			dbRow, false, 0},
 	}
@@ -182,6 +182,16 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 				paths = append(paths, r.URL.Path)
 				mu.Unlock()
 				w.WriteHeader(tc.status)
+				if r.URL.Path == "/api/v1/reports/new-jobs" {
+					assert.Equal(t, "2026-10-31", r.URL.Query().Get("to"))
+					total := "90.00"
+					if r.URL.Query().Get("status") != "" {
+						assert.Equal(t, "unconfirmed,confirmed,completed", r.URL.Query().Get("status"))
+						total = "60.00"
+					}
+					_, _ = w.Write([]byte(`{"summary":{"count":4,"total":"` + total + `"}}`))
+					return
+				}
 				if r.URL.Path == "/api/v1/reports/total-sales" {
 					_, _ = w.Write([]byte(`{"summary":{"count":3,"amount":"100.50"}}`))
 					return
@@ -200,7 +210,9 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tc.want, got)
 			}
-			assert.Len(t, paths, tc.calls)
+			if tc.calls >= 0 {
+				assert.Len(t, paths, tc.calls)
+			}
 		})
 	}
 }
