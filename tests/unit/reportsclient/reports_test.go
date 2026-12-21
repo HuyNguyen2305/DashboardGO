@@ -1,6 +1,7 @@
 package reportsclient_test
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -98,11 +99,12 @@ func TestDocumentStatusBreakdown(t *testing.T) {
 		wantParams    []string
 		wantKeys      []string
 		sums          map[string]string
+		paidAt        int // index of the paid / won row
 	}{
-		{"invoice", "/api/v1/reports/invoices", []string{"draft", "sent", "paid", "void"},
-			[]string{"draft", "sent", "paid", "void"}, map[string]string{"paid": `{"count":2,"total":"30.50"}`}},
+		{"invoice", "/api/v1/reports/invoices", []string{"draft", "sent", "partial_paid", "paid", "void"},
+			[]string{"draft", "sent", "partial_paid", "paid", "void"}, map[string]string{"paid": `{"count":2,"total":"30.50"}`}, 3},
 		{"estimate", "/api/v1/reports/estimates", []string{"draft", "sent", "accepted", "declined"},
-			[]string{"draft", "pending", "won", "lost"}, map[string]string{"accepted": `{"count":2,"total":"30.50"}`}},
+			[]string{"draft", "pending", "won", "lost"}, map[string]string{"accepted": `{"count":2,"total":"30.50"}`}, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.docType, func(t *testing.T) {
@@ -127,7 +129,7 @@ func TestDocumentStatusBreakdown(t *testing.T) {
 			rows, err := documentsByStatus(srv.URL, model.DocumentsQuery{DocType: tc.docType, Start: october.Start, End: october.End})
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tc.wantParams, asked)
-			require.Len(t, rows, 4)
+			require.Len(t, rows, len(tc.wantKeys))
 			var keys []string
 			var total int64
 			for _, r := range rows {
@@ -136,7 +138,7 @@ func TestDocumentStatusBreakdown(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantKeys, keys)
 			assert.EqualValues(t, 2, total)
-			assert.True(t, decimal.RequireFromString("30.50").Equal(rows[2].Amount), "paid / won row carries the total")
+			assert.True(t, decimal.RequireFromString("30.50").Equal(rows[tc.paidAt].Amount), "paid / won row carries the total")
 		})
 	}
 }
@@ -184,7 +186,10 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 				w.WriteHeader(tc.status)
 				if r.URL.Path == "/api/v1/reports/service-lookup" {
 					assert.Equal(t, "completed", r.URL.Query().Get("status"))
-					assert.Equal(t, "2026-10-31", r.URL.Query().Get("to"))
+					assert.Equal(t, "2026-10-01", r.URL.Query().Get("completed_from"))
+					assert.Equal(t, "2026-10-31", r.URL.Query().Get("completed_to"))
+					assert.Empty(t, r.URL.Query().Get("from"), "the scheduled day is not what counts")
+					assert.Empty(t, r.URL.Query().Get("to"))
 					_, _ = w.Write([]byte(`{"summary":{"count":6,"invoice_value":"300.00"}}`))
 					return
 				}
@@ -193,7 +198,10 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 					total := "90.00"
 					if r.URL.Query().Get("status") != "" {
 						assert.Equal(t, "unconfirmed,confirmed,completed", r.URL.Query().Get("status"))
+						assert.Equal(t, "true", r.URL.Query().Get("booked_online"), "the online sum asks for online jobs")
 						total = "60.00"
+					} else {
+						assert.Empty(t, r.URL.Query().Get("booked_online"), "the total counts every job")
 					}
 					_, _ = w.Write([]byte(`{"summary":{"count":4,"total":"` + total + `"}}`))
 					return
@@ -235,9 +243,19 @@ func TestStatsPeriodCutAtNowKeepsToday(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var to string
+			var (
+				mu sync.Mutex
+				to string
+			)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				to = r.URL.Query().Get("to")
+				// every call, Jobs Completed's too (completed_to), cuts the period at the same day
+				got := cmp.Or(r.URL.Query().Get("to"), r.URL.Query().Get("completed_to"))
+				mu.Lock()
+				defer mu.Unlock()
+				if to != "" {
+					assert.Equal(t, to, got)
+				}
+				to = got
 				_, _ = w.Write([]byte(`{"summary":{"count":1,"amount":"1.00"}}`))
 			}))
 			defer srv.Close()
@@ -334,19 +352,20 @@ func TestInvoiceAging(t *testing.T) {
 		assert.Equal(t, "/api/v1/reports/accounts-aging", r.URL.Path)
 		assert.Equal(t, "2026-10-12", r.URL.Query().Get("as_of"))
 		assert.Equal(t, "1", r.URL.Query().Get("limit"))
-		_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d0_30":"70.00","d31_60":"5.50","d61_90":"0.00",
-			"d90_plus":"9.00","total":"84.50","n0_30":3,"n31_60":1,"n61_90":0,"n90_plus":2}}`))
+		_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d_current":"4.00","d1_30":"70.00","d31_60":"5.50","d61_90":"0.00",
+			"d90_plus":"9.00","total":"88.50","n_current":1,"n1_30":3,"n31_60":1,"n61_90":0,"n90_plus":2}}`))
 	}))
 	defer srv.Close()
 
 	rows, err := invoiceAging(srv.URL, model.AgingQuery{AsOf: time.Date(2026, time.October, 12, 0, 0, 0, 0, time.UTC)})
 	require.NoError(t, err)
 	assert.Equal(t, []model.BreakdownRow{
+		{Key: "current", Count: 1, Amount: decimal.RequireFromString("4.00")},
 		{Key: "1_30", Count: 3, Amount: decimal.RequireFromString("70.00")},
 		{Key: "31_60", Count: 1, Amount: decimal.RequireFromString("5.50")},
 		{Key: "61_90", Amount: decimal.RequireFromString("0.00")},
 		{Key: "90_plus", Count: 2, Amount: decimal.RequireFromString("9.00")},
-	}, rows, "current is left to the service to fill with zero")
+	}, rows)
 }
 
 func TestInvoiceAgingErrors(t *testing.T) {

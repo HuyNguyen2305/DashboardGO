@@ -25,7 +25,7 @@ const timeout = 5 * time.Second
 var reportMethods = []string{"cash", "check", "card", "other"}
 
 // statusPair maps a dashboard status key to the ReportsGO status that fills it.
-// shortcut: ReportsGO has no partial_paid, failed, write_off or invoiced; those rows stay empty.
+// shortcut: ReportsGO has no failed, write_off or invoiced; those rows stay empty.
 // Upgrade when ReportsGO reports them.
 type statusPair struct{ key, report string }
 
@@ -33,7 +33,7 @@ var statuses = map[string]struct {
 	path  string
 	pairs []statusPair
 }{
-	model.DocTypeInvoice: {"invoices", []statusPair{{"draft", "draft"}, {"sent", "sent"}, {"paid", "paid"}, {"void", "void"}}},
+	model.DocTypeInvoice: {"invoices", []statusPair{{"draft", "draft"}, {"sent", "sent"}, {"partial_paid", "partial_paid"}, {"paid", "paid"}, {"void", "void"}}},
 	model.DocTypeEstimate: {"estimates", []statusPair{
 		{"draft", "draft"}, {"pending", "sent"}, {"won", "accepted"}, {"lost", "declined"},
 	}},
@@ -91,11 +91,9 @@ func dateRange(start, end time.Time) (from, to string) {
 
 // Stats keeps the database's row and replaces Revenue (total-sales), Collected (payments-collected), the two
 // New Jobs sums (new-jobs: jobs created in the period, cancelled ones included in the total) and Jobs Completed
-// (service-lookup).
-// shortcut: ReportsGO has no completion date, so Jobs Completed counts completed jobs scheduled in the period, not
-// jobs finished in it; upgrade when ReportsGO exposes a completion date.
-// shortcut: every portal booking is online, so non-cancelled jobs stand in for Booked Online; add an online filter to
-// ReportsGO's new-jobs if it ever serves data that is not all online.
+// (service-lookup, by the day each job was completed).
+// shortcut: ReportsGO has no completion time for jobs completed before it recorded one, so those never count.
+// Booked Online is New Jobs with booked_online=true, cancelled ones left out.
 // shortcut: Revenue is the invoice total, which equals the subtotal only while the portal has no tax; revisit if tax is added.
 func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.DashboardStats, error) {
 	stats, err := r.DashboardRepository.Stats(ctx, q)
@@ -118,12 +116,12 @@ func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.Dashb
 		return wrap("new-jobs", err)
 	})
 	g.Go(func() (err error) {
-		online := url.Values{"from": {from}, "to": {to}, "limit": {"1"}, "status": {"unconfirmed,confirmed,completed"}}
+		online := url.Values{"from": {from}, "to": {to}, "limit": {"1"}, "status": {"unconfirmed,confirmed,completed"}, "booked_online": {"true"}}
 		_, stats.NewJobsBookedOnline, err = r.summary(ctx, "new-jobs", online)
 		return wrap("new-jobs booked online", err)
 	})
 	g.Go(func() (err error) {
-		done := url.Values{"from": {from}, "to": {to}, "limit": {"1"}, "status": {"completed"}}
+		done := url.Values{"completed_from": {from}, "completed_to": {to}, "limit": {"1"}, "status": {"completed"}}
 		stats.JobsCompleted, _, err = r.summary(ctx, "service-lookup", done)
 		return wrap("service-lookup completed", err)
 	})
@@ -176,19 +174,20 @@ func (r reportsRepo) JobDailyCounts(ctx context.Context, q model.JobsQuery) ([]m
 }
 
 // InvoiceAging reads accounts-aging's summary as of q.AsOf (a local midnight, so Format gives the local date).
-// shortcut: ReportsGO ages by invoice date and has no due date, so "current" stays empty and "1_30" holds its
-// 0 to 30 days. Upgrade when ReportsGO ages by due date.
+// ReportsGO ages by due date (invoice date plus its INVOICE_TERMS_DAYS): "current" is not yet due, the rest are days past due.
 func (r reportsRepo) InvoiceAging(ctx context.Context, q model.AgingQuery) ([]model.BreakdownRow, error) {
 	var body struct {
 		Summary *struct {
-			D0to30  decimal.Decimal `json:"d0_30"`
-			D31to60 decimal.Decimal `json:"d31_60"`
-			D61to90 decimal.Decimal `json:"d61_90"`
-			D90Plus decimal.Decimal `json:"d90_plus"`
-			N0to30  int64           `json:"n0_30"`
-			N31to60 int64           `json:"n31_60"`
-			N61to90 int64           `json:"n61_90"`
-			N90Plus int64           `json:"n90_plus"`
+			Current  decimal.Decimal `json:"d_current"`
+			D1to30   decimal.Decimal `json:"d1_30"`
+			D31to60  decimal.Decimal `json:"d31_60"`
+			D61to90  decimal.Decimal `json:"d61_90"`
+			D90Plus  decimal.Decimal `json:"d90_plus"`
+			NCurrent int64           `json:"n_current"`
+			N1to30   int64           `json:"n1_30"`
+			N31to60  int64           `json:"n31_60"`
+			N61to90  int64           `json:"n61_90"`
+			N90Plus  int64           `json:"n90_plus"`
 		} `json:"summary"`
 	}
 	v := url.Values{"as_of": {q.AsOf.Format(time.DateOnly)}, "limit": {"1"}}
@@ -200,7 +199,8 @@ func (r reportsRepo) InvoiceAging(ctx context.Context, q model.AgingQuery) ([]mo
 		return nil, wrap("accounts-aging", fmt.Errorf("no summary"))
 	}
 	return []model.BreakdownRow{
-		{Key: "1_30", Count: s.N0to30, Amount: s.D0to30},
+		{Key: "current", Count: s.NCurrent, Amount: s.Current},
+		{Key: "1_30", Count: s.N1to30, Amount: s.D1to30},
 		{Key: "31_60", Count: s.N31to60, Amount: s.D31to60},
 		{Key: "61_90", Count: s.N61to90, Amount: s.D61to90},
 		{Key: "90_plus", Count: s.N90Plus, Amount: s.D90Plus},
