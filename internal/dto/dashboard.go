@@ -10,7 +10,7 @@ func Money(d decimal.Decimal) string {
 
 // StatsResponse is the top Stats row of the dashboard. Revenue is invoice subtotals (tax excluded).
 // NewJobsBookedOnline and TotalNewJobs are money sums, not counts: the totals of online-booked jobs
-// and of new estimates and invoices (tax included).
+// and of new estimates and invoices (tax included). Read from ReportsGO, both are job values, without tax.
 type StatsResponse struct {
 	Range               DateRange `json:"range"`
 	Revenue             string    `json:"revenue"`

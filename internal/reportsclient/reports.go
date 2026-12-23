@@ -94,7 +94,7 @@ func dateRange(start, end time.Time) (from, to string) {
 // (service-lookup, by the day each job was completed).
 // shortcut: ReportsGO has no completion time for jobs completed before it recorded one, so those never count.
 // Booked Online is New Jobs with booked_online=true, cancelled ones left out.
-// shortcut: Revenue is the invoice total, which equals the subtotal only while the portal has no tax; revisit if tax is added.
+// Revenue leaves out the sales tax in the invoices; Collected is the money received, tax included.
 func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.DashboardStats, error) {
 	stats, err := r.DashboardRepository.Stats(ctx, q)
 	if err != nil || !q.End.After(q.Start) {
@@ -104,8 +104,8 @@ func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.Dashb
 	v := url.Values{"from": {from}, "to": {to}, "limit": {"1"}}
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
-		_, stats.Revenue, err = r.summary(ctx, "total-sales", v)
-		return wrap("total-sales", err)
+		stats.Revenue, err = r.revenue(ctx, v)
+		return err
 	})
 	g.Go(func() (err error) {
 		_, stats.Collected, err = r.summary(ctx, "payments-collected", v)
@@ -285,6 +285,24 @@ func (r reportsRepo) summary(ctx context.Context, path string, v url.Values) (in
 	return 0, decimal.Zero, fmt.Errorf("summary has no amount, total or invoice_value")
 }
 
+// revenue is what total-sales invoiced, less the sales tax in it. A ReportsGO too old to report the tax is an error,
+// because its amounts cannot be told apart from revenue.
+func (r reportsRepo) revenue(ctx context.Context, v url.Values) (decimal.Decimal, error) {
+	var body struct {
+		Summary *struct {
+			Amount *decimal.Decimal `json:"amount"`
+			Tax    *decimal.Decimal `json:"tax"`
+		} `json:"summary"`
+	}
+	if err := r.getJSON(ctx, "total-sales", v, &body); err != nil {
+		return decimal.Zero, fmt.Errorf("reports total-sales: %w", err)
+	}
+	if s := body.Summary; s != nil && s.Amount != nil && s.Tax != nil {
+		return s.Amount.Sub(*s.Tax), nil
+	}
+	return decimal.Zero, fmt.Errorf("reports total-sales: summary has no amount or no tax")
+}
+
 // monthStarts lists the first day of each month of start's year, in start's location.
 func monthStarts(start time.Time) [12]time.Time {
 	var out [12]time.Time
@@ -294,21 +312,22 @@ func monthStarts(start time.Time) [12]time.Time {
 	return out
 }
 
-// MonthlyRevenue reads the year's invoiced totals; the month that q.End cuts short comes from total-sales, so
-// invoices dated after End stay out as they do in the Stats row.
+// MonthlyRevenue reads the year's invoiced totals and takes the sales tax out; the month that q.End cuts short
+// comes from total-sales, so invoices dated after End stay out as they do in the Stats row.
 // shortcut: one calendar year per call (the widget's range), and the cut is by invoice date, not by the instant.
 func (r reportsRepo) MonthlyRevenue(ctx context.Context, q model.MonthlyQuery) ([]model.MonthlyAmount, error) {
 	if !q.End.After(q.Start) {
 		return nil, nil
 	}
 	var body struct {
-		Months []decimal.Decimal `json:"months"`
+		Months    []decimal.Decimal `json:"months"`
+		TaxMonths []decimal.Decimal `json:"tax_months"`
 	}
 	if err := r.getJSON(ctx, "invoiced-by-month", url.Values{"year": {strconv.Itoa(q.Start.Year())}}, &body); err != nil {
 		return nil, fmt.Errorf("reports invoiced-by-month: %w", err)
 	}
-	if len(body.Months) != 12 {
-		return nil, fmt.Errorf("reports invoiced-by-month: got %d months", len(body.Months))
+	if len(body.Months) != 12 || len(body.TaxMonths) != 12 {
+		return nil, fmt.Errorf("reports invoiced-by-month: got %d months and %d tax months", len(body.Months), len(body.TaxMonths))
 	}
 
 	var out []model.MonthlyAmount
@@ -318,12 +337,12 @@ func (r reportsRepo) MonthlyRevenue(ctx context.Context, q model.MonthlyQuery) (
 		case start.Before(q.Start) || !start.Before(q.End):
 			continue
 		case !next.After(q.End):
-			out = append(out, model.MonthlyAmount{Month: start, Amount: body.Months[i]})
+			out = append(out, model.MonthlyAmount{Month: start, Amount: body.Months[i].Sub(body.TaxMonths[i])})
 		default: // End falls inside this month
 			from, to := dateRange(start, q.End)
-			_, amount, err := r.summary(ctx, "total-sales", url.Values{"from": {from}, "to": {to}, "limit": {"1"}})
+			amount, err := r.revenue(ctx, url.Values{"from": {from}, "to": {to}, "limit": {"1"}})
 			if err != nil {
-				return nil, fmt.Errorf("reports total-sales: %w", err)
+				return nil, err
 			}
 			out = append(out, model.MonthlyAmount{Month: start, Amount: amount})
 		}
