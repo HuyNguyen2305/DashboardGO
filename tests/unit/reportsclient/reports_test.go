@@ -207,7 +207,7 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/api/v1/reports/total-sales" {
-					_, _ = w.Write([]byte(`{"summary":{"count":3,"amount":"100.50"}}`))
+					_, _ = w.Write([]byte(`{"summary":{"count":3,"amount":"108.75","tax":"8.25"}}`))
 					return
 				}
 				_, _ = w.Write([]byte(`{"summary":{"count":2,"amount":"40.25"}}`))
@@ -256,7 +256,7 @@ func TestStatsPeriodCutAtNowKeepsToday(t *testing.T) {
 					assert.Equal(t, to, got)
 				}
 				to = got
-				_, _ = w.Write([]byte(`{"summary":{"count":1,"amount":"1.00"}}`))
+				_, _ = w.Write([]byte(`{"summary":{"count":1,"amount":"1.00","tax":"0.00"}}`))
 			}))
 			defer srv.Close()
 
@@ -288,11 +288,11 @@ func TestMonthlySeries(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/reports/invoiced-by-month":
 			assert.Equal(t, "2026", r.URL.Query().Get("year"))
-			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00"}`))
+			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00","tax_months":["0.00","0.00","0.00","0.00","0.00","0.00","0.00","0.00","0.75","0.00","0.00","2.00"],"tax":"2.75"}`))
 		case "/api/v1/reports/total-sales":
 			assert.Equal(t, "2026-10-01", r.URL.Query().Get("from"))
 			totalSalesTo = r.URL.Query().Get("to")
-			_, _ = w.Write([]byte(`{"summary":{"count":1,"amount":"4.50"}}`))
+			_, _ = w.Write([]byte(`{"summary":{"count":1,"amount":"5.00","tax":"0.50"}}`))
 		case "/api/v1/reports/sales-breakdown":
 			q := r.URL.Query()
 			assert.Equal(t, "forecast", q.Get("type"))
@@ -312,7 +312,7 @@ func TestMonthlySeries(t *testing.T) {
 		require.Len(t, rev, 12)
 		require.Len(t, fc, 12)
 		assert.Equal(t, jan1, rev[0].Month)
-		assert.True(t, decimal.RequireFromString("12.00").Equal(rev[11].Amount))
+		assert.True(t, decimal.RequireFromString("10.00").Equal(rev[11].Amount), "12.00 less 2.00 tax")
 		assert.True(t, decimal.RequireFromString("12.00").Equal(fc[11].Amount))
 	})
 
@@ -321,7 +321,7 @@ func TestMonthlySeries(t *testing.T) {
 		rev, _, err := monthly(t, srv, model.MonthlyQuery{Start: jan1, End: now})
 		require.NoError(t, err)
 		require.Len(t, rev, 10, "January to October; later months are left out")
-		assert.True(t, decimal.RequireFromString("9.00").Equal(rev[8].Amount), "September is whole")
+		assert.True(t, decimal.RequireFromString("8.25").Equal(rev[8].Amount), "September is whole, less its tax")
 		assert.True(t, decimal.RequireFromString("4.50").Equal(rev[9].Amount), "October is cut at now")
 		assert.Equal(t, "2026-10-12", totalSalesTo)
 	})
@@ -331,6 +331,17 @@ func TestMonthlySeries(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, rev)
 		assert.Empty(t, fc)
+	})
+
+	t.Run("a ReportsGO that does not report the tax is an error", func(t *testing.T) {
+		old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"year":2026,"months":` + months + `,"total":"78.00","summary":{"count":1,"amount":"4.50"}}`))
+		}))
+		defer old.Close()
+		_, _, err := monthly(t, old, model.MonthlyQuery{Start: jan1, End: jan1.AddDate(1, 0, 0)})
+		require.ErrorContains(t, err, "tax")
+		_, _, err = monthly(t, old, model.MonthlyQuery{Start: jan1, End: jan1.AddDate(0, 0, 5)}) // only the cut month
+		require.ErrorContains(t, err, "tax")
 	})
 
 	t.Run("a failing report is an error", func(t *testing.T) {
