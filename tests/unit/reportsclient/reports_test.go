@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,7 +414,7 @@ func jobsRepo(base string) interface {
 	})
 }
 
-var octoberJobs = model.JobsQuery{Start: october.Start, End: october.End, Staff: model.StaffFilter{IDs: []int64{9}}}
+var octoberJobs = model.JobsQuery{Start: october.Start, End: october.End}
 
 func TestJobStatusBreakdown(t *testing.T) {
 	sums := map[string]string{
@@ -462,6 +463,45 @@ func TestJobDailyCounts(t *testing.T) {
 		{Day: day(2), Status: "incomplete", Count: 2},
 		{Day: day(3), Status: "canceled", Count: 1},
 	}, got, "ReportsGO's unconfirmed and confirmed are both incomplete; the service adds them per day")
+}
+
+func TestJobsStaffFilter(t *testing.T) {
+	cases := []struct {
+		name    string
+		staff   model.StaffFilter
+		wantAll bool
+	}{
+		{"no filter", model.StaffFilter{}, true},
+		{"unassigned", model.StaffFilter{Unassigned: true}, true},
+		{"unassigned and a staff member", model.StaffFilter{IDs: []int64{9}, Unassigned: true}, true},
+		{"only staff members", model.StaffFilter{IDs: []int64{9, 10}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				_, _ = w.Write([]byte(`{"data":[],"summary":{"count":4,"invoice_value":"40.00","daily":[{"date":"2026-10-02","status":"completed","count":4}]}}`))
+			}))
+			defer srv.Close()
+			q := octoberJobs
+			q.Staff = tc.staff
+
+			rows, err := jobsRepo(srv.URL).JobStatusBreakdown(context.Background(), q)
+			require.NoError(t, err)
+			daily, err := jobsRepo(srv.URL).JobDailyCounts(context.Background(), q)
+			require.NoError(t, err)
+
+			if tc.wantAll {
+				assert.Len(t, rows, 3)
+				assert.Len(t, daily, 1)
+				return
+			}
+			assert.Empty(t, rows, "no ReportsGO job is assigned to anyone")
+			assert.Empty(t, daily)
+			assert.Zero(t, calls.Load(), "the answer is known without a call")
+		})
+	}
 }
 
 func TestJobsErrors(t *testing.T) {

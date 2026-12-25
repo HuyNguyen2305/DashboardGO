@@ -71,7 +71,7 @@ func run() error {
 	var forecaster service.RecurringForecaster = recurringSvc
 	if cfg.ReportsAPIURL != "" {
 		// The forecast then follows ReportsGO's real series, not the plans kept in this database.
-		forecaster = reportsclient.NewRecurringForecaster(cfg.ReportsAPIURL, cfg.BusinessTZ, cfg.ReportsBookingHorizonDays, time.Now)
+		forecaster = reportsclient.NewRecurringForecaster(cfg.ReportsAPIURL, cfg.BusinessTZ, time.Now)
 	}
 	dashboardSvc := service.NewDashboardService(dashboardRepo).WithRecurring(forecaster)
 

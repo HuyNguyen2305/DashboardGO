@@ -17,21 +17,17 @@ import (
 
 // Config holds all runtime settings. Build it with Load.
 type Config struct {
-	Env           string
-	Port          int
-	DatabaseURL   string
-	ReportsAPIURL string // ReportsGO base URL; empty keeps every widget on this database
-	// ReportsBookingHorizonDays is how many days ahead the portal has already turned series visits into jobs (its
-	// JOB_LEAD_HOURS / 24, rounded up): ReportsGO counts those, so the Sales Forecast projects series only beyond them.
-	// shortcut: exact only while the portal's generation timer runs faster than its lead time; raise it if visits go missing.
-	ReportsBookingHorizonDays int
-	DBMaxConns                int32
-	DBMinConns                int32
-	DBQueryTimeout            time.Duration
-	BusinessTZ                *time.Location
-	CORSOrigins               []string
-	TrustedProxies            []string
-	ShutdownTimeout           time.Duration
+	Env             string
+	Port            int
+	DatabaseURL     string
+	ReportsAPIURL   string // ReportsGO base URL; empty keeps every widget on this database
+	DBMaxConns      int32
+	DBMinConns      int32
+	DBQueryTimeout  time.Duration
+	BusinessTZ      *time.Location
+	CORSOrigins     []string
+	TrustedProxies  []string
+	ShutdownTimeout time.Duration
 }
 
 // MaxDBConns caps DB_MAX_CONNS. It keeps the int32 conversion exact and is far above any sane pool size.
@@ -65,11 +61,6 @@ func Load() (Config, error) {
 	}
 
 	var err error
-	if cfg.ReportsBookingHorizonDays, err = getInt("REPORTS_BOOKING_HORIZON_DAYS", 1); err != nil {
-		errs = append(errs, err)
-	} else if cfg.ReportsBookingHorizonDays < 0 {
-		errs = append(errs, fmt.Errorf("REPORTS_BOOKING_HORIZON_DAYS must not be negative, got %d", cfg.ReportsBookingHorizonDays))
-	}
 	if cfg.Port, err = getInt("PORT", 8080); err != nil {
 		errs = append(errs, err)
 	} else if cfg.Port < 1 || cfg.Port > 65535 {
