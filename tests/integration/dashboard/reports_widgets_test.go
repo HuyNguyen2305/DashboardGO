@@ -40,7 +40,7 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 			return
 		case "/api/v1/reports/recurring-invoices":
 			_, _ = w.Write([]byte(`{"data":[{"repeats":{"unit":"month","interval":1,"weekday":null,"occurrences":null},
-				"total_value":"7.00","started_on":"2026-01-15","ends_on":null}],"page":{"limit":200,"has_more":false,"next_cursor":null}}`))
+				"total_value":"7.00","started_on":"2026-01-15","ends_on":null,"generated_through":"2026-10-15"}],"page":{"limit":200,"has_more":false,"next_cursor":null}}`))
 			return
 		case "/api/v1/reports/accounts-aging":
 			_, _ = w.Write([]byte(`{"data":[],"summary":{"count":2,"d_current":"30.00","d1_30":"40.00","d31_60":"0.00","d61_90":"0.00","d90_plus":"30.00",
@@ -78,7 +78,7 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Health: handler.NewHealthHandler(env.pool, time.Second),
 		Dashboard: handler.NewDashboardHandler(service.NewDashboardService(repo).
-			WithRecurring(reportsclient.NewRecurringForecaster(reports.URL, businessTZ(t), 0, now)), dates),
+			WithRecurring(reportsclient.NewRecurringForecaster(reports.URL, businessTZ(t), now)), dates),
 	})
 	require.NoError(t, err)
 	srv := httptest.NewServer(router)
@@ -104,7 +104,7 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 	assert.Equal(t, "500.00", revenue.Months[9].Amount, "October is cut at now, from total-sales")
 	assert.Equal(t, "0.00", revenue.Months[10].Amount, "months after now stay empty")
 	assert.Equal(t, "12.00", forecast.Months[11].Amount)
-	assert.Equal(t, "21.00", forecast.RecurringTotal, "the series' visits on Oct 15, Nov 15 and Dec 15 come from recurring-invoices")
+	assert.Equal(t, "14.00", forecast.RecurringTotal, "Nov 15 and Dec 15 come from recurring-invoices; the Oct 15 visit is already a job")
 
 	assert.Equal(t, "300.00", got.TotalAmount)
 	assert.EqualValues(t, 3, got.TotalCount)
@@ -130,6 +130,18 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 		incomplete += d.Counts["incomplete"]
 	}
 	assert.EqualValues(t, 2, incomplete, "the daily chart comes from summary.daily")
+
+	var unassigned, someone dto.JobsResponse
+	srvEnv.getJSON(t, "/api/v1/dashboard/jobs?staff_ids=unassigned", &unassigned)
+	assert.Equal(t, jobs, unassigned, "every ReportsGO job is unassigned")
+	srvEnv.getJSON(t, "/api/v1/dashboard/jobs?staff_ids=1", &someone)
+	assert.Len(t, someone.Rows, len(jobs.Rows), "every status is still listed")
+	assert.Zero(t, someone.TotalCount, "no ReportsGO job is assigned to anyone")
+	for _, d := range someone.Daily {
+		for status, n := range d.Counts {
+			assert.Zero(t, n, "%s %s", d.Date, status)
+		}
+	}
 
 	var aging dto.AgingResponse
 	srvEnv.getJSON(t, "/api/v1/dashboard/invoices/aging", &aging)

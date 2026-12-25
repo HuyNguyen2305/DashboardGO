@@ -17,20 +17,19 @@ import (
 
 type recurringForecaster struct {
 	reportsRepo
-	loc     *time.Location
-	horizon int
-	now     func() time.Time
+	loc *time.Location
+	now func() time.Time
 }
 
 // NewRecurringForecaster projects the active recurring series of ReportsGO at baseURL into the Sales Forecast.
-// ReportsGO's own forecast already counts the series visits that exist as jobs, which the portal generates
-// horizonDays ahead, so only the visits after that are projected here, in the business zone loc.
-// shortcut: horizonDays copies the portal's JOB_LEAD_HOURS (in days) and can drift; a year repeats as 12 months; a series
-// edited visit by visit is projected as if it ran untouched. Upgrade when ReportsGO exposes the generated-through date.
-func NewRecurringForecaster(baseURL string, loc *time.Location, horizonDays int, now func() time.Time) service.RecurringForecaster {
+// ReportsGO's own forecast already counts the series visits that exist as jobs, so only the visits after each series'
+// generated-through date are projected here, in the business zone loc.
+// shortcut: a year repeats as 12 months, and a series edited visit by visit is projected as if it ran untouched.
+// Upgrade when ReportsGO lists the visits themselves.
+func NewRecurringForecaster(baseURL string, loc *time.Location, now func() time.Time) service.RecurringForecaster {
 	return recurringForecaster{
 		reportsRepo: reportsRepo{base: baseURL, hc: &http.Client{Timeout: timeout}},
-		loc:         loc, horizon: horizonDays, now: now,
+		loc:         loc, now: now,
 	}
 }
 
@@ -41,16 +40,17 @@ type seriesRow struct {
 		Interval    int    `json:"interval"`
 		Occurrences *int   `json:"occurrences"`
 	} `json:"repeats"`
-	TotalValue decimal.Decimal `json:"total_value"`
-	StartedOn  string          `json:"started_on"`
-	EndsOn     *string         `json:"ends_on"`
+	TotalValue       decimal.Decimal `json:"total_value"`
+	StartedOn        string          `json:"started_on"`
+	EndsOn           *string         `json:"ends_on"`
+	GeneratedThrough *string         `json:"generated_through"` // null when nothing is known to be generated
 }
 
 // MonthlyRecurring sums, per month of the window, the value of the projected visits of every active series.
 // Only months with visits appear, in order, as the local plans' forecaster does.
 func (f recurringForecaster) MonthlyRecurring(ctx context.Context, w model.Window) ([]model.MonthlyAmount, error) {
 	y, m, d := f.now().In(f.loc).Date()
-	from := time.Date(y, m, d+f.horizon+1, 0, 0, 0, 0, f.loc)
+	from := time.Date(y, m, d, 0, 0, 0, 0, f.loc)
 	if w.From.After(from) {
 		from = w.From
 	}
@@ -81,7 +81,7 @@ func (f recurringForecaster) MonthlyRecurring(ctx context.Context, w model.Windo
 	return out, nil
 }
 
-// visits lists the series' visits in [from, to), cut at its occurrence count.
+// visits lists the series' visits in [from, to) that are not jobs yet, cut at its occurrence count.
 func (f recurringForecaster) visits(row seriesRow, from, to time.Time) ([]recurrence.Occurrence, error) {
 	rule := recurrence.Rule{Unit: recurrence.Unit(row.Repeats.Unit), Count: row.Repeats.Interval}
 	if row.Repeats.Unit == "year" {
@@ -97,6 +97,15 @@ func (f recurringForecaster) visits(row seriesRow, from, to time.Time) ([]recurr
 			return nil, fmt.Errorf("reports recurring-invoices: ends_on: %w", err)
 		}
 		rule.End = &end
+	}
+	if row.GeneratedThrough != nil {
+		through, err := time.ParseInLocation(time.DateOnly, *row.GeneratedThrough, f.loc)
+		if err != nil {
+			return nil, fmt.Errorf("reports recurring-invoices: generated_through: %w", err)
+		}
+		if next := through.AddDate(0, 0, 1); next.After(from) {
+			from = next
+		}
 	}
 	if err := rule.Validate(); err != nil {
 		return nil, fmt.Errorf("reports recurring-invoices: %w", err)

@@ -41,7 +41,7 @@ var statuses = map[string]struct {
 
 // jobPairs maps the widget's job statuses to ReportsGO's (a comma-separated list is one multi-value filter).
 // shortcut: ReportsGO has no reschedule, terminated or workpool, so those rows stay zero, and its jobs have no
-// staff, so the Jobs widget's staff filter is ignored. A cancelled job adds no amount there. Upgrade when
+// staff, so they all count as unassigned (see onlyStaff). A cancelled job adds no amount there. Upgrade when
 // ReportsGO reports them.
 var jobPairs = []statusPair{
 	{"incomplete", "unconfirmed,confirmed"}, {"completed", "completed"}, {"canceled", "cancelled"},
@@ -131,14 +131,20 @@ func (r reportsRepo) Stats(ctx context.Context, q model.StatsQuery) (model.Dashb
 	return stats, nil
 }
 
-// JobStatusBreakdown asks service-lookup once per mapped status; q.Staff is ignored (see jobPairs).
+// onlyStaff reports whether f selects just staff members' jobs. ReportsGO has none: all its jobs are unassigned.
+func onlyStaff(f model.StaffFilter) bool { return len(f.IDs) > 0 && !f.Unassigned }
+
+// JobStatusBreakdown asks service-lookup once per mapped status.
 func (r reportsRepo) JobStatusBreakdown(ctx context.Context, q model.JobsQuery) ([]model.BreakdownRow, error) {
+	if onlyStaff(q.Staff) {
+		return nil, nil
+	}
 	return r.rows(ctx, "service-lookup", "status", jobPairs, q.Start, q.End)
 }
 
 // JobDailyCounts reads service-lookup's daily counts, which ReportsGO groups by day in its own time zone.
 func (r reportsRepo) JobDailyCounts(ctx context.Context, q model.JobsQuery) ([]model.DayStatusCount, error) {
-	if !q.End.After(q.Start) {
+	if onlyStaff(q.Staff) || !q.End.After(q.Start) {
 		return nil, nil
 	}
 	from, to := dateRange(q.Start, q.End)
