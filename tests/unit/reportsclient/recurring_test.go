@@ -49,7 +49,7 @@ func itoa(n int) string { return decimal.NewFromInt(int64(n)).String() }
 
 func projected(t *testing.T, srv *httptest.Server, now time.Time, w model.Window) ([]model.MonthlyAmount, error) {
 	t.Helper()
-	f := reportsclient.NewRecurringForecaster(srv.URL, time.UTC, func() time.Time { return now })
+	f := reportsclient.NewRecurringForecaster(srv.URL, "test-key", time.UTC, func() time.Time { return now })
 	return f.MonthlyRecurring(context.Background(), w)
 }
 

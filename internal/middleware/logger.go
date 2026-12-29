@@ -32,6 +32,9 @@ func Logger(log *slog.Logger) gin.HandlerFunc {
 			slog.String("client_ip", c.ClientIP()),
 			slog.String("request_id", GetRequestID(c)),
 		}
+		if client := c.GetString(clientContext); client != "" {
+			attrs = append(attrs, slog.String("client", client))
+		}
 		if errs := c.Errors.String(); errs != "" {
 			attrs = append(attrs, slog.String("errors", errs))
 		}

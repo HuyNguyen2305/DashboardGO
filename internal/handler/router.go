@@ -17,8 +17,10 @@ type RouterDeps struct {
 	CORSOrigins []string
 	// TrustedProxies are the IPs/CIDRs whose X-Forwarded-For is believed for the client IP. Nil trusts none.
 	TrustedProxies []string
-	Health         *HealthHandler
-	Dashboard      *DashboardHandler
+	// Auth guards every /api/v1 route; health stays open. Nil leaves them open, for tests only.
+	Auth      gin.HandlerFunc
+	Health    *HealthHandler
+	Dashboard *DashboardHandler
 	// Recurring is optional; its routes are registered only when set.
 	Recurring *RecurringHandler
 }
@@ -46,7 +48,11 @@ func NewRouter(d RouterDeps) (*gin.Engine, error) {
 
 	// Each route lists the query parameters it reads; any other parameter is a 400.
 	rangeOnly, yearOnly := allowQuery("range"), allowQuery("year")
-	dashboard := r.Group("/api/v1/dashboard")
+	api := r.Group("/api/v1")
+	if d.Auth != nil {
+		api.Use(d.Auth)
+	}
+	dashboard := api.Group("/dashboard")
 	dashboard.GET("/stats", rangeOnly, d.Dashboard.Stats)
 	dashboard.GET("/jobs", allowQuery("range", "staff_ids"), d.Dashboard.Jobs)
 	dashboard.GET("/invoices", rangeOnly, d.Dashboard.Invoices)
@@ -61,7 +67,7 @@ func NewRouter(d RouterDeps) (*gin.Engine, error) {
 	dashboard.GET("/customers-by-source", yearOnly, d.Dashboard.CustomersBySource)
 
 	if d.Recurring != nil {
-		registerRecurringRoutes(r, d.Recurring)
+		registerRecurringRoutes(api, d.Recurring)
 	}
 
 	return r, nil
@@ -73,8 +79,8 @@ func jsonError(status int, msg string) gin.HandlerFunc {
 	}
 }
 
-func registerRecurringRoutes(r *gin.Engine, h *RecurringHandler) {
-	plans := r.Group("/api/v1/recurring-plans")
+func registerRecurringRoutes(api *gin.RouterGroup, h *RecurringHandler) {
+	plans := api.Group("/recurring-plans")
 	// Every write needs a JSON Content-Type, so a cross-site simple request cannot reach it.
 	jsonOnly := requireJSON()
 	plans.POST("", jsonOnly, allowQuery(), h.Create)
@@ -88,5 +94,5 @@ func registerRecurringRoutes(r *gin.Engine, h *RecurringHandler) {
 	plans.GET("/:id/occurrences", window, h.Occurrences)
 	plans.GET("/:id/projected-invoices", window, h.ProjectedInvoices)
 	plans.GET("/:id/projected-estimate", window, h.ProjectedEstimate)
-	r.GET("/api/v1/customers/:id/recurring-occurrences", window, h.CustomerOccurrences)
+	api.GET("/customers/:id/recurring-occurrences", window, h.CustomerOccurrences)
 }

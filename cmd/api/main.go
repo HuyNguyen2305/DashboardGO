@@ -20,6 +20,7 @@ import (
 	"dashboardgo/internal/database"
 	"dashboardgo/internal/daterange"
 	"dashboardgo/internal/handler"
+	"dashboardgo/internal/middleware"
 	"dashboardgo/internal/reportsclient"
 	"dashboardgo/internal/repository"
 	"dashboardgo/internal/service"
@@ -66,12 +67,12 @@ func run() error {
 	recurringSvc := service.NewRecurringService(repository.NewRecurringRepository(pool, cfg.DBQueryTimeout, cfg.BusinessTZ), dates)
 	var dashboardRepo service.DashboardRepository = repository.NewDashboardRepository(pool, cfg.DBQueryTimeout)
 	if cfg.ReportsAPIURL != "" {
-		dashboardRepo = reportsclient.WithReports(dashboardRepo, cfg.ReportsAPIURL)
+		dashboardRepo = reportsclient.WithReports(dashboardRepo, cfg.ReportsAPIURL, cfg.ReportsAPIKey)
 	}
 	var forecaster service.RecurringForecaster = recurringSvc
 	if cfg.ReportsAPIURL != "" {
 		// The forecast then follows ReportsGO's real series, not the plans kept in this database.
-		forecaster = reportsclient.NewRecurringForecaster(cfg.ReportsAPIURL, cfg.BusinessTZ, time.Now)
+		forecaster = reportsclient.NewRecurringForecaster(cfg.ReportsAPIURL, cfg.ReportsAPIKey, cfg.BusinessTZ, time.Now)
 	}
 	dashboardSvc := service.NewDashboardService(dashboardRepo).WithRecurring(forecaster)
 
@@ -79,6 +80,7 @@ func run() error {
 		Log:            log,
 		CORSOrigins:    cfg.CORSOrigins,
 		TrustedProxies: cfg.TrustedProxies,
+		Auth:           middleware.RequireKey(cfg.APIKeys),
 		Health:         handler.NewHealthHandler(pool, 2*time.Second),
 		Dashboard:      handler.NewDashboardHandler(dashboardSvc, dates),
 		Recurring:      handler.NewRecurringHandler(recurringSvc, dates),

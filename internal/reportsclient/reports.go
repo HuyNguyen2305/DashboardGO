@@ -54,15 +54,16 @@ var jobKeys = map[string]string{
 type reportsRepo struct {
 	service.DashboardRepository
 	base string
+	key  string // sent with every request
 	hc   *http.Client
 }
 
 // WithReports returns repo with the Payments, Invoices, Estimates, Jobs, Invoices Aging, Revenue per Month and Sales
-// Forecast widget queries, and the whole Stats row, answered by ReportsGO at baseURL.
+// Forecast widget queries, and the whole Stats row, answered by ReportsGO at baseURL, called with key.
 // ReportsGO reports on its own data, not repo's database, and everything else (Revenue by Staff, Active Services,
 // Tags, Customers by Source) still reads repo, so those totals will not match these.
-func WithReports(repo service.DashboardRepository, baseURL string) service.DashboardRepository {
-	return reportsRepo{DashboardRepository: repo, base: baseURL, hc: &http.Client{Timeout: timeout}}
+func WithReports(repo service.DashboardRepository, baseURL, key string) service.DashboardRepository {
+	return reportsRepo{DashboardRepository: repo, base: baseURL, key: key, hc: &http.Client{Timeout: timeout}}
 }
 
 // PaymentsByMethod asks payments-collected once per method; the first page's summary holds the totals.
@@ -250,6 +251,7 @@ func (r reportsRepo) getJSON(ctx context.Context, path string, v url.Values, out
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Authorization", "Bearer "+r.key)
 	resp, err := r.hc.Do(req)
 	if err != nil {
 		return err

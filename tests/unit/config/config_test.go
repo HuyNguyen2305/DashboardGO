@@ -13,13 +13,21 @@ import (
 var allKeys = []string{
 	"APP_ENV", "PORT", "DATABASE_URL", "DB_MAX_CONNS", "DB_MIN_CONNS",
 	"DB_QUERY_TIMEOUT", "SHUTDOWN_TIMEOUT", "BUSINESS_TZ", "CORS_ALLOWED_ORIGINS", "TRUSTED_PROXIES", "REPORTS_API_URL",
+	"REPORTS_API_KEY", "API_KEYS",
 }
 
-// setEnv clears every config variable, then applies env. Empty values count as unset.
+// validKeys is the entry of a caller named test whose key is "test-key".
+const validKeys = "test:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
+// setEnv clears every config variable, then applies env. Empty values count as unset. API_KEYS is required, so it is
+// valid unless env names it.
 func setEnv(t *testing.T, env map[string]string) {
 	t.Helper()
 	for _, k := range allKeys {
 		t.Setenv(k, env[k])
+	}
+	if _, ok := env["API_KEYS"]; !ok {
+		t.Setenv("API_KEYS", validKeys)
 	}
 }
 
@@ -56,6 +64,7 @@ func TestLoadOverrides(t *testing.T) {
 		"SHUTDOWN_TIMEOUT":     "20s",
 		"BUSINESS_TZ":          "UTC",
 		"REPORTS_API_URL":      "http://reports.test:8081/",
+		"REPORTS_API_KEY":      " reports-key ",
 		"CORS_ALLOWED_ORIGINS": " http://a.test , ,https://b.test:8443 ",
 		"TRUSTED_PROXIES":      "10.0.0.0/8, 192.168.1.5,::1",
 	})
@@ -73,6 +82,7 @@ func TestLoadOverrides(t *testing.T) {
 	assert.Equal(t, []string{"http://a.test", "https://b.test:8443"}, cfg.CORSOrigins)
 	assert.Equal(t, []string{"10.0.0.0/8", "192.168.1.5", "::1"}, cfg.TrustedProxies)
 	assert.Equal(t, "http://reports.test:8081", cfg.ReportsAPIURL, "trailing slash is trimmed")
+	assert.Equal(t, "reports-key", cfg.ReportsAPIKey)
 }
 
 func TestLoadErrors(t *testing.T) {
