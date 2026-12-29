@@ -2,11 +2,14 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,10 +20,13 @@ import (
 
 // Config holds all runtime settings. Build it with Load.
 type Config struct {
-	Env             string
-	Port            int
-	DatabaseURL     string
-	ReportsAPIURL   string // ReportsGO base URL; empty keeps every widget on this database
+	Env           string
+	Port          int
+	DatabaseURL   string
+	ReportsAPIURL string // ReportsGO base URL; empty keeps every widget on this database
+	ReportsAPIKey string // this service's key for ReportsGO; required with ReportsAPIURL
+	// APIKeys names the callers that may use the API, by the SHA-256 of their key.
+	APIKeys         map[[sha256.Size]byte]string
 	DBMaxConns      int32
 	DBMinConns      int32
 	DBQueryTimeout  time.Duration
@@ -45,6 +51,7 @@ func Load() (Config, error) {
 		Env:            getString("APP_ENV", "development"),
 		DatabaseURL:    os.Getenv("DATABASE_URL"),
 		ReportsAPIURL:  strings.TrimRight(os.Getenv("REPORTS_API_URL"), "/"),
+		ReportsAPIKey:  strings.TrimSpace(os.Getenv("REPORTS_API_KEY")),
 		CORSOrigins:    getList("CORS_ALLOWED_ORIGINS"),
 		TrustedProxies: getList("TRUSTED_PROXIES"),
 	}
@@ -60,7 +67,13 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("REPORTS_API_URL: %q must look like http://localhost:8081", cfg.ReportsAPIURL))
 	}
 
+	if cfg.ReportsAPIURL != "" && cfg.ReportsAPIKey == "" {
+		errs = append(errs, errors.New("REPORTS_API_KEY is required when REPORTS_API_URL is set"))
+	}
+
 	var err error
+	cfg.APIKeys, err = getAPIKeys("API_KEYS")
+	errs = append(errs, err)
 	if cfg.Port, err = getInt("PORT", 8080); err != nil {
 		errs = append(errs, err)
 	} else if cfg.Port < 1 || cfg.Port > 65535 {
@@ -118,6 +131,39 @@ func validateOrigin(o string) error {
 		return fmt.Errorf("CORS_ALLOWED_ORIGINS: %q must look like https://app.example.com (no wildcard, path or trailing slash)", o)
 	}
 	return nil
+}
+
+var keyName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// getAPIKeys reads comma-separated name:hash entries, the hash being the SHA-256 of the key in hex. At least one is
+// required, so a forgotten setting cannot leave the API open. Errors name an entry by its position and never quote
+// it, because it may hold a key pasted in place of its hash.
+func getAPIKeys(key string) (map[[sha256.Size]byte]string, error) {
+	entries := getList(key)
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%s is required, as name:sha256 entries; .env.example shows how to make one", key)
+	}
+	var errs []error
+	keys, names := map[[sha256.Size]byte]string{}, map[string]bool{}
+	for i, entry := range entries {
+		name, hexHash, _ := strings.Cut(entry, ":")
+		hash, err := hex.DecodeString(hexHash)
+		if !keyName.MatchString(name) || err != nil || len(hash) != sha256.Size {
+			errs = append(errs, fmt.Errorf("%s: entry %d must be name:hash, the hash being 64 hex digits", key, i+1))
+			continue
+		}
+		sum := [sha256.Size]byte(hash)
+		if sum == sha256.Sum256(nil) { // the key command prints this when openssl is missing; a bare "Bearer" would match it
+			errs = append(errs, fmt.Errorf("%s: entry %d was made from an empty key; make a new one", key, i+1))
+			continue
+		}
+		if _, used := keys[sum]; used || names[name] {
+			errs = append(errs, fmt.Errorf("%s: entry %d repeats an earlier name or key", key, i+1))
+			continue
+		}
+		keys[sum], names[name] = name, true
+	}
+	return keys, errors.Join(errs...)
 }
 
 func getString(key, def string) string {

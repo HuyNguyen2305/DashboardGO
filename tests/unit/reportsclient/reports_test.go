@@ -83,13 +83,13 @@ func TestPaymentsByMethodEmptyPeriodSkipsTheCall(t *testing.T) {
 }
 
 func paymentsByMethod(base string, q model.PeriodQuery) ([]model.BreakdownRow, error) {
-	return reportsclient.WithReports(nil, base).(interface {
+	return reportsclient.WithReports(nil, base, "test-key").(interface {
 		PaymentsByMethod(context.Context, model.PeriodQuery) ([]model.BreakdownRow, error)
 	}).PaymentsByMethod(context.Background(), q)
 }
 
 func documentsByStatus(base string, q model.DocumentsQuery) ([]model.BreakdownRow, error) {
-	return reportsclient.WithReports(nil, base).(interface {
+	return reportsclient.WithReports(nil, base, "test-key").(interface {
 		DocumentStatusBreakdown(context.Context, model.DocumentsQuery) ([]model.BreakdownRow, error)
 	}).DocumentStatusBreakdown(context.Background(), q)
 }
@@ -217,7 +217,7 @@ func TestStatsOverridesRevenueAndCollected(t *testing.T) {
 
 			repo := mocks.NewMockDashboardRepository(t)
 			repo.EXPECT().Stats(mock.Anything, tc.q).Return(dbRow, nil).Once()
-			got, err := reportsclient.WithReports(repo, srv.URL).Stats(context.Background(), tc.q)
+			got, err := reportsclient.WithReports(repo, srv.URL, "test-key").Stats(context.Background(), tc.q)
 
 			if tc.wantErr {
 				require.Error(t, err)
@@ -264,7 +264,7 @@ func TestStatsPeriodCutAtNowKeepsToday(t *testing.T) {
 			q := model.StatsQuery{Start: october.Start, End: tc.end}
 			repo := mocks.NewMockDashboardRepository(t)
 			repo.EXPECT().Stats(mock.Anything, q).Return(model.DashboardStats{}, nil).Once()
-			_, err := reportsclient.WithReports(repo, srv.URL).Stats(context.Background(), q)
+			_, err := reportsclient.WithReports(repo, srv.URL, "test-key").Stats(context.Background(), q)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantTo, to)
 		})
@@ -273,7 +273,7 @@ func TestStatsPeriodCutAtNowKeepsToday(t *testing.T) {
 
 func monthly(t *testing.T, srv *httptest.Server, q model.MonthlyQuery) ([]model.MonthlyAmount, []model.MonthlyAmount, error) {
 	t.Helper()
-	repo := reportsclient.WithReports(nil, srv.URL)
+	repo := reportsclient.WithReports(nil, srv.URL, "test-key")
 	rev, err := repo.MonthlyRevenue(context.Background(), q)
 	if err != nil {
 		return nil, nil, err
@@ -354,7 +354,7 @@ func TestMonthlySeries(t *testing.T) {
 }
 
 func invoiceAging(base string, q model.AgingQuery) ([]model.BreakdownRow, error) {
-	return reportsclient.WithReports(nil, base).(interface {
+	return reportsclient.WithReports(nil, base, "test-key").(interface {
 		InvoiceAging(context.Context, model.AgingQuery) ([]model.BreakdownRow, error)
 	}).InvoiceAging(context.Background(), q)
 }
@@ -408,7 +408,7 @@ func jobsRepo(base string) interface {
 	JobStatusBreakdown(context.Context, model.JobsQuery) ([]model.BreakdownRow, error)
 	JobDailyCounts(context.Context, model.JobsQuery) ([]model.DayStatusCount, error)
 } {
-	return reportsclient.WithReports(nil, base).(interface {
+	return reportsclient.WithReports(nil, base, "test-key").(interface {
 		JobStatusBreakdown(context.Context, model.JobsQuery) ([]model.BreakdownRow, error)
 		JobDailyCounts(context.Context, model.JobsQuery) ([]model.DayStatusCount, error)
 	})

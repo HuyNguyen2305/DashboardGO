@@ -73,12 +73,12 @@ func TestWidgetsFromReportsAPI(t *testing.T) {
 
 	now := func() time.Time { return time.Date(2026, time.October, 12, 10, 0, 0, 0, businessTZ(t)) }
 	dates := daterange.NewResolver(businessTZ(t), now)
-	repo := reportsclient.WithReports(repository.NewDashboardRepository(env.pool, 5*time.Second), reports.URL)
+	repo := reportsclient.WithReports(repository.NewDashboardRepository(env.pool, 5*time.Second), reports.URL, "test-key")
 	router, err := handler.NewRouter(handler.RouterDeps{
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Health: handler.NewHealthHandler(env.pool, time.Second),
 		Dashboard: handler.NewDashboardHandler(service.NewDashboardService(repo).
-			WithRecurring(reportsclient.NewRecurringForecaster(reports.URL, businessTZ(t), now)), dates),
+			WithRecurring(reportsclient.NewRecurringForecaster(reports.URL, "test-key", businessTZ(t), now)), dates),
 	})
 	require.NoError(t, err)
 	srv := httptest.NewServer(router)

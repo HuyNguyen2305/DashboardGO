@@ -21,14 +21,14 @@ type recurringForecaster struct {
 	now func() time.Time
 }
 
-// NewRecurringForecaster projects the active recurring series of ReportsGO at baseURL into the Sales Forecast.
+// NewRecurringForecaster projects the active recurring series of ReportsGO at baseURL, called with key, into the Sales Forecast.
 // ReportsGO's own forecast already counts the series visits that exist as jobs, so only the visits after each series'
 // generated-through date are projected here, in the business zone loc.
 // shortcut: a year repeats as 12 months, and a series edited visit by visit is projected as if it ran untouched.
 // Upgrade when ReportsGO lists the visits themselves.
-func NewRecurringForecaster(baseURL string, loc *time.Location, now func() time.Time) service.RecurringForecaster {
+func NewRecurringForecaster(baseURL, key string, loc *time.Location, now func() time.Time) service.RecurringForecaster {
 	return recurringForecaster{
-		reportsRepo: reportsRepo{base: baseURL, hc: &http.Client{Timeout: timeout}},
+		reportsRepo: reportsRepo{base: baseURL, key: key, hc: &http.Client{Timeout: timeout}},
 		loc:         loc, now: now,
 	}
 }
